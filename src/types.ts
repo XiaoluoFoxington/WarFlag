@@ -1,0 +1,65 @@
+/** Wire format v1. IDs are pack-local non-negative integers. */
+export type Side = 0 | 1
+export type Terrain = 'land' | 'sea'
+export type Death = 'kill' | 'remove' | 'destroy'
+export type EventName = 'deploy' | 'move' | 'auto' | 'attack' | 'ram' | Death | 'capture' | 'defeat' | 'play' | 'turnStart' | 'income' | 'draw' | 'turnEnd'
+export type Target = 'self' | 'enemy' | 'owner' | 'actor' | 'unit' | 'source' | 'chosen' | 'all' | 'friends' | 'enemies' | 'line' | 'land' | 'sea' | 'each'
+export type Field = 'fee' | 'cards' | 'lost' | 'turn' | 'count' | 'uid' | 'cost' | 'moves' | 'x' | 'y' | 'side' | 'cid' | 'free' | 'zid'
+export type Value = number | { variable: string } | { target: Target; field: Field }
+export type Block =
+  | { op: 'cancel' }
+  | { op: 'fee' | 'free' | 'hide' | 'draw' | 'give'; target: Target; value: Value }
+  | { op: Death; target: Target }
+  | { op: 'set'; name: string; value: Value }
+  | { op: 'if'; left: Value; cmp: '==' | '!=' | '>' | '<' | '>=' | '<='; right: Value; then: Block[]; else: Block[] }
+  | { op: 'repeat'; value: Value; body: Block[] }
+  | { op: 'each'; target: Target; body: Block[] }
+export interface Hook { event: EventName; when: 'before' | 'after'; scope: 'unit' | 'self' | 'enemy' | 'any' | 'line'; blocks: Block[] }
+interface Entity { name: string; description: string; hooks: Hook[] }
+export interface UnitDef extends Entity {
+  uid: number; branch: 'land' | 'sea' | 'air'; cost: number; moves: number
+  movement: string; attack: string; damage: Death; targets: number[]; cross: boolean; machine: boolean; capture: boolean
+  mode: 'normal' | 'tower' | 'bomber' | 'transport'; cargo: number[]; capacity: number; icon: string
+}
+export interface CardDef extends Entity {
+  zid: number; cost: number; copies: number; country: number | null; art: string
+  target: 'none' | 'friend' | 'enemy' | 'any'; counter: boolean
+}
+export interface CountryDef extends Entity {
+  cid: number; fee: number; cards: number[]; lines: Terrain[]; icon: string; back: string
+}
+export interface Pack {
+  version: 1; name: string; description: string; author: string
+  units: UnitDef[]; cards: CardDef[]; countries: CountryDef[]
+}
+export interface Piece {
+  id: number; uid: number; side: Side; pos: number; carrier: number | null
+  moved: number; attacked: boolean; hiddenUntil: number
+}
+export interface Player {
+  name: string; cid: number | null; fee: number; lost: number[]; free: number; handCount: number
+}
+export type Action =
+  | { type: 'deploy'; uid: number; pos: number; carrier?: number }
+  | { type: 'move'; id: number; pos: number }
+  | { type: 'attack'; id: number; target: number }
+  | { type: 'play'; zid: number; target?: number }
+  | { type: 'counter'; zid: number }
+  | { type: 'pass' | 'end' | 'resign' }
+export type Legal = Action & { cost: number }
+export type Command = Action | { type: 'choose'; cid: number } | { type: 'start' } | { type: 'leave' }
+export interface View {
+  code: string; rev: number; you: Side; phase: 'lobby' | 'command' | 'reaction' | 'finished' | 'closed'
+  players: [Player, Player | null]; online: [boolean, boolean]; turn: number; active: Side; winner: Side | null
+  pieces: Piece[]; hand: number[]; deckCount: number; discard: number[]; logs: string[]; legal: Legal[]
+  pending: { side: Side; zid: number; target?: number } | null
+}
+export interface Session { code: string; token: string; pack: Pack; view: View }
+export type Cleanup = () => void
+export type Notify = (message: string) => void
+export interface BattleContext {
+  pack: Pack; token: string; send: (cmd: Action) => Promise<void>; exit: Cleanup; notify: Notify
+}
+export interface WorkshopContext {
+  draft: Pack; save: (draft: Pack) => Promise<void>; exit: Cleanup; notify: Notify; validate: (pack: Pack) => Promise<void>
+}
