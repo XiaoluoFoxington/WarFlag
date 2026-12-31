@@ -74,11 +74,14 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
 
   // Grow text fields within the editor rather than nesting scroll surfaces.
   const fitText = () => {
+    // Resetting height to measure a long textarea can clamp the scroll range.
+    const top = editor.scrollTop
     for (const area of editor.querySelectorAll<HTMLTextAreaElement>('.wf-ws-area')) {
       if (!area.clientWidth) continue
       area.style.height = 'auto'
       area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`
     }
+    editor.scrollTop = top
   }
   let contentWidth = 0
   const resize = new ResizeObserver(([entry]) => {
@@ -87,6 +90,11 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
     fitText()
   })
   resize.observe(editor)
+  // The six unit tabs can wrap on narrow phones. Keep focus targets and the
+  // effect-group selector below their actual height without tracking scroll.
+  const tabsResize = new ResizeObserver(([entry]) => {
+    editor.style.setProperty('--ws-tabs-height', `${entry.borderBoxSize[0].blockSize}px`)
+  })
   editor.addEventListener('input', event => { if (event.target instanceof HTMLTextAreaElement) fitText() })
 
   /* ---------------- persistence ---------------- */
@@ -369,6 +377,8 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
 
   /* ---------------- editor ---------------- */
   const renderEditor = () => {
+    tabsResize.disconnect()
+    editor.style.removeProperty('--ws-tabs-height')
     active?.destroy()
     active = null
     editor.replaceChildren()
@@ -382,7 +392,12 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
     const host = {
       pack: state.draft,
       section, notify: ctx.notify,
-      selectSection: (name: string) => { section = name; editor.scrollTop = 0; fitText() },
+      selectSection: (name: string) => {
+        section = name
+        fitText()
+        // Show the start of the new section without moving pinned tabs down.
+        editor.scrollTop = Math.min(editor.scrollTop, form.root.offsetTop)
+      },
       touch: () => { scheduleSave(); title.textContent = item.name || '未命名'; refreshTiles.get(id)?.() },
       rerender: () => { scheduleSave(); refreshTiles.get(id)?.(); renderEditor(); fitText() },
     }
@@ -410,6 +425,7 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
     head.append(choose, el('span', 'wf-ws-kicker', `${KIND_LABEL[kind]} / ${id}`), title, toolbar)
     wrap.append(head, form.root)
     editor.append(wrap)
+    tabsResize.observe(form.tabs, { box: 'border-box' })
     form.activate()
   }
 
@@ -522,6 +538,7 @@ export function mountWorkshop(root: HTMLElement, ctx: WorkshopContext): Cleanup 
 
   return () => {
     resize.disconnect()
+    tabsResize.disconnect()
     if (saveTimer) window.clearTimeout(saveTimer)
     document.removeEventListener('keydown', onKey)
     document.removeEventListener('visibilitychange', onVisibility)

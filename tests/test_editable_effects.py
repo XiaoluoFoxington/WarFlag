@@ -46,12 +46,24 @@ class EditableEffects(unittest.TestCase):
         self.pack = json.loads(json.dumps(self.pack))
         self.act('decide', index=0)
         self.assertEqual(self.g['players'][1]['fee'], 3)
+        choice = next(m for m in view_game(self.g, self.pack, 1)['logMeta'] if m['kind'] == 'decide')
+        self.assertEqual(choice['refs'], [dict(zid=150), dict(side=0)])
         for pos in (36, 38):
             self.act('deploy', uid=5, pos=pos)
         self.assertEqual(self.g['players'][0]['fee'], 8)
         self.act('end')
         self.act('end')
         self.assertEqual(self.g['players'][0]['fee'], 22)
+
+    def test_cancelled_discard_keeps_the_card_private_in_reports(self):
+        self.cards[20]['hooks'].append(dict(event='discard', when='before', scope='self', blocks=[
+            dict(op='fee', target='self', value=1), dict(op='cancel')]))
+        self.start(3)
+        self.p['hand'] = [20]
+        self.act('discard', zid=20)
+        self.assertEqual(self.p['hand'], [20])
+        event = view_game(self.g, self.pack, 1)['logMeta'][-1]
+        self.assertEqual(event, dict(kind='effect', side=0, refs=[dict(side=0)]))
 
     def test_remove_graph_keeps_text_but_not_effect(self):
         self.cards[9]['hooks'] = []

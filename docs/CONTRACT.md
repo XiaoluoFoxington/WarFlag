@@ -22,6 +22,8 @@ The host may override the default random opener via `{type:'start', opener:'rand
 
 `View.lastMove` is null or the latest public `{seq,id,pos}` movement waypoint, recorded before interception or return to origin. Compare `seq` across updates only; never replay it on initial mount. Final positions and survival still come from `pieces`.
 
+`View.logMeta` is an optional suffix aligned to the **end** of `View.logs` (up to 300, oldest first). Each `{kind,side,refs}` describes one public event, with `side` null for neutral events. References are seats `{side}`, unit definitions/instances `{side,uid,id?}` or publicly revealed cards `{zid}`. Never include drawn or privately granted card IDs. Use `warflag.report.record` to append text and metadata together; pre-upgrade lines remain text-only.
+
 ## Server boundaries
 
 Room discovery is opt-in: `POST /api/rooms` accepts an optional boolean `public` (default false); only the host may send `{type:'visibility',public:boolean}` in the lobby. `GET /api/rooms` returns `{rooms:[{code,host,title}]}` for public lobbies with an online host and an empty guest seat on this service. Directory joins include `fromList:true` and recheck visibility inside the transaction. Direct invitations still use the same room code. `View.public` reports the setting; it survives a restart and rematches.

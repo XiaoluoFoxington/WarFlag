@@ -25,6 +25,7 @@ export interface FormHost {
 
 export interface FormHandle {
   root: HTMLElement
+  tabs: HTMLElement
   /** Called once the root is attached; mounts the block editor. */
   activate: () => void
   destroy: () => void
@@ -74,7 +75,7 @@ function tabbedForm(host: FormHost, pages: Page[]): FormHandle {
     root.append(page.body)
   }
   return {
-    root,
+    root, tabs: nav,
     activate() { show(pages.find(page => page.name === host.section) ?? pages[0]) },
     destroy() { cleanups.forEach(cleanup => cleanup()) },
   }
@@ -90,7 +91,7 @@ function effects(kind: 'unit' | 'country' | 'card', entity: { hooks: Hook[] }, h
     })
   }, 'danger'))
 
-  const jump = el('select', 'wf-ws-input wf-ws-select')
+  const jump = el('select', 'wf-ws-input wf-ws-select wf-ws-jump')
   jump.setAttribute('aria-label', '跳转到效果组')
   jump.onchange = () => {
     const group = inner.querySelector<HTMLElement>(`.wf-hook[data-hook="${jump.value}"]`)

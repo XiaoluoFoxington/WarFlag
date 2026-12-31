@@ -198,6 +198,7 @@
   .bf-intel,.bf-report { display:none }
   .bf-boardarea { width:min(100%,51dvh); justify-self:center }
   .bf-report-open .bf-report { display:block; position:absolute; top:45px; inset-inline:6px; bottom:28%; z-index:10; box-shadow:0 10px 35px #000b }
+  .bf-report-open .bf-report:has(.ev-folded) { pointer-events:none; box-shadow:none }
   .bf-actionbar { display:flex; align-items:center; justify-content:space-between }
   .bf-action-hint { flex:1 }
   .bf-head-meta { font-size:13px }

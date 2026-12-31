@@ -159,7 +159,7 @@ def moved(cb, p, piece, cost, special):
     if p['aid'] and piece.get('aidTurn') != cb.game['turn']:
         piece['aidTurn'] = cb.game['turn']
         p['fee'] += p['aid']
-        cb.log(f"首次移动 · {p['name']} 获得 {p['aid']} 费用")
+        cb.log(f"首次移动 · {p['name']} 获得 {p['aid']} 费用", 'income', piece['side'], piece)
 
 
 def forward(game, pack, pc):
@@ -266,7 +266,7 @@ def discard(cb, side, zid):
     p['hand'].remove(zid)
     if card['copies']:
         cb.game['discard'].append(zid)
-    cb.log(f"{p['name']} 弃置 {card['name']}")
+    cb.log(f"{p['name']} 弃置 {card['name']}", 'discard', side, card)
     E._emit(cb, 'discard', 'after', side=side, card=card)
 
 
@@ -328,6 +328,8 @@ def _program(cb, block=None):
 
 def snapshot(cb, ctx, block):
     data = dict(index=_program(cb, block), side=ctx.owner, actor=ctx.side, variables=dict(ctx.vars))
+    if ctx.public_card is not None:
+        data['publicCard'] = ctx.public_card['zid']
     for key in ('unit', 'chosen', 'source'):
         pc = getattr(ctx, key)
         if pc:
@@ -499,7 +501,7 @@ def execute(cb, ctx, block):
                 source.remove(zid)
                 p['hand'].append(zid)
             if cards:
-                cb.log(f"{p['name']} 随机取得通用战术牌")
+                cb.log(f"{p['name']} 随机取得通用战术牌", 'draw', side)
         elif op == 'takeCard':
             zid = block['zid']
             if zid in game['deck'] and E._eligible(pack, game, zid, side):
@@ -510,12 +512,13 @@ def execute(cb, ctx, block):
         elif op == 'fortify':
             ask(game, side, op, '选择固守战线', [(f'战线 {chr(65+x)}', x) for x in range(5) if x not in p['lost']])
         elif op == 'upgrade':
-            opts = [(u['name'], base(u)) for u in pack['units'] if base(u) != u['uid']
-                    and base(u) not in p['upgrades'] and u.get('country') in (None, p['cid'])]
-            ask(game, side, op, '选择永久强化', opts)
+            units = [u for u in pack['units'] if base(u) != u['uid']
+                     and base(u) not in p['upgrades'] and u.get('country') in (None, p['cid'])]
+            ask(game, side, op, '选择永久强化', [(u['name'], base(u)) for u in units],
+                upgrades=[u['uid'] for u in units])
         elif op == 'win':
             game.update(phase='finished', winner=side, choices=[], pending=None, pendingPlay=None)
-            cb.log(f"{p['name']} 通过效果获胜")
+            cb.log(f"{p['name']} 通过效果获胜", 'win', side)
             return
 
 
@@ -529,13 +532,20 @@ def decide(cb, side, index):
     game['choices'].pop(0)
     key, value = q['kind'], q['values'][index]
     p = game['players'][side]
-    cb.log(f"{p['name']} · {q['title']} → {q['labels'][index]}")
+    chosen = E._byid(game, value) if key == 'pickUnit' else None
+    subject = E._byid(game, q['piece']) if key == 'drop' else chosen
+    if key == 'spawn':
+        subject = dict(side=side, uid=q['uid'])
+    elif key == 'upgrade' and 'upgrades' in q:
+        subject = dict(side=side, uid=q['upgrades'][index])
+    zid = q['zid'] if key == 'offer' else q.get('context', {}).get('publicCard')
+    cb.log(f"{p['name']} · {q['title']} → {q['labels'][index]}", 'decide', side,
+           E._card(pack, zid) if zid is not None else None, subject)
     if value is None:
         return
     if key == 'choose':
         resume(cb, q['context'], option=value)
     elif key == 'pickUnit':
-        chosen = E._byid(game, value)
         if chosen:
             resume(cb, q['context'], chosen=chosen)
     elif key == 'upgrade':
@@ -610,4 +620,4 @@ def end(cb, side):
         card = E._card(pack, zid)
         if rule(card, 'expire'):
             p['hand'].remove(zid)
-            cb.log(f"{card['name']} · 回合结束弃置")
+            cb.log(f"{card['name']} · 回合结束弃置", 'discard', side, card)

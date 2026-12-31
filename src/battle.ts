@@ -1,10 +1,10 @@
 import './battle.css'
-import { BattleEvents } from './events'
+import { BattleEvents, type ReportObject } from './events'
 import { emblem } from './art'
 import { matrixRows } from './matrix'
 import spec from '../warflag/block-spec.json'
 import type {
-  Action, BattleContext, CardDef, CountryDef, Death, Hook, Legal, Piece, Player, Side, Terrain, UnitDef, View,
+  Action, BattleContext, CardDef, CountryDef, Death, Hook, Legal, Piece, Player, ReportRef, Side, Terrain, UnitDef, View,
 } from './types'
 
 /* ------------------------------------------------------------------ *
@@ -267,9 +267,9 @@ class Battle {
       this.tapInTopHalf = y < window.innerHeight / 2
     }, true)
     root.append(this.frame)
-    this.events = new BattleEvents(report, ctx.pack, initial, ctx.started)
+    this.events = new BattleEvents(report, ctx.pack, initial, ref => this.reportObject(ref), ctx.started)
     this.onKey = (event) => {
-      if (event.key === 'Escape' && !this.dialogs.size) { this.sel = null; this.closeDock(); this.render() }
+      if (event.key === 'Escape' && !this.dialogs.size && !this.events.inspecting) { this.sel = null; this.closeDock(); this.render() }
     }
     document.addEventListener('keydown', this.onKey)
     this.ro = new ResizeObserver(() => {
@@ -379,9 +379,9 @@ class Battle {
       this.choicePage = 0
       this.tab = view.phase === 'reaction' || view.active !== view.you ? 'hand' : 'units'
     }
-    this.events.update(view)
     const previous = this.view
     this.view = view
+    this.events.update(view)
     const sel = this.sel
     if (sel?.kind === 'unit' && !clampPiece(view.pieces, sel.id)) this.sel = null
     if (sel?.kind === 'hand' && !view.hand.includes(sel.zid)) this.sel = null
@@ -666,26 +666,53 @@ class Battle {
 
   private showStatus(side: Side) {
     const player = this.view.players[side]
-    const country = this.countryOf(side)
     if (!player) return
-    this.openDialog(`${side === this.view.you ? '己方' : '对方'}状态 · ${player.name}`, body => {
-      const banner = node('div', 'bf-info-banner')
-      banner.append(img(artOf(country?.icon, 'flag', country?.cid ?? side), 'bf-info-img'), node('h3', '', country?.name))
-      const stats = node('div', 'bf-stats')
-      stats.append(this.stat('当前费用', String(player.fee)), this.stat('免费部署', `${player.free} 次`))
-      const lines = node('div', 'bf-flags')
-      for (let i = 0; i < COLS.length; ++i) {
-        const x = this.view.you === 0 ? i : 4 - i
-        const terrain = this.terrainFor(x, side) === 'sea' ? '海' : '陆'
-        const lost = player.lost.includes(x)
-        lines.append(node('span', `bf-tag${lost ? ' bf-tag-foe' : ''}`, `${COLS[x]} · ${terrain}${lost ? ' 已陷落' : ''}`))
+    this.openDialog(`${side === this.view.you ? '己方' : '对方'}状态 · ${player.name}`,
+      body => body.append(this.statusPanel(side, player)))
+  }
+
+  private statusPanel(side: Side, player: Player) {
+    const country = this.countryOf(side)
+    const body = node('div', 'bf-info')
+    const banner = node('div', 'bf-info-banner')
+    banner.append(img(artOf(country?.icon, 'flag', country?.cid ?? side), 'bf-info-img'), node('h3', '', country?.name))
+    const stats = node('div', 'bf-stats')
+    stats.append(this.stat('当前费用', String(player.fee)), this.stat('免费部署', `${player.free} 次`))
+    const lines = node('div', 'bf-flags')
+    for (let i = 0; i < COLS.length; ++i) {
+      const x = this.view.you === 0 ? i : 4 - i
+      const terrain = this.terrainFor(x, side) === 'sea' ? '海' : '陆'
+      const lost = player.lost.includes(x)
+      lines.append(node('span', `bf-tag${lost ? ' bf-tag-foe' : ''}`, `${COLS[x]} · ${terrain}${lost ? ' 已陷落' : ''}`))
+    }
+    body.append(banner, stats, lines, node('h3', '', '当前效果'))
+    if (player.status?.length) {
+      for (const effect of player.status) body.append(node('p', 'bf-effect', effect))
+    } else body.append(node('p', 'bf-hint', '暂无额外效果'))
+    if (country?.description) body.append(node('h3', '', '国家特性'), node('p', 'bf-desc', country.description))
+    return body
+  }
+
+  private reportObject(ref: Exclude<ReportRef, { zid: number }>): ReportObject | undefined {
+    const faction = ref.side === this.view.you ? '我方' : '敌方'
+    if ('uid' in ref) {
+      const unit = this.unit(ref.uid)
+      if (!unit) return
+      return {
+        name: `${faction} · ${unit.name}${ref.id == null ? '' : ` #${ref.id}`}`,
+        art: artOf(unit.icon, branchEmblem(unit), unit.uid),
+        panel: () => {
+          const piece = this.view.pieces.find(p => p.id === ref.id && p.uid === ref.uid && p.side === ref.side)
+          return this.unitPanel(unit, piece, ref)
+        },
       }
-      body.append(banner, stats, lines, node('h3', '', '当前效果'))
-      if (player.status?.length) {
-        for (const effect of player.status) body.append(node('p', 'bf-effect', effect))
-      } else body.append(node('p', 'bf-hint', '暂无额外效果'))
-      if (country?.description) body.append(node('h3', '', '国家特性'), node('p', 'bf-desc', country.description))
-    })
+    }
+    const player = this.view.players[ref.side], country = this.countryOf(ref.side)
+    if (!player) return
+    return {
+      name: `${faction} · ${player.name}`, art: artOf(country?.icon, 'flag', country?.cid ?? ref.side),
+      panel: () => this.statusPanel(ref.side, player),
+    }
   }
 
   /** Only the two airfield slots sit outside the map. */
@@ -1125,13 +1152,14 @@ class Battle {
     return wrap
   }
 
-  private unitPanel(unit: UnitDef, piece?: Piece): HTMLElement {
+  private unitPanel(unit: UnitDef, piece?: Piece, report?: Extract<ReportRef, { uid: number }>): HTMLElement {
     const wrap = node('div', 'bf-info')
     const banner = node('div', 'bf-info-banner')
     banner.append(img(artOf(unit.icon, branchEmblem(unit), unit.uid), 'bf-info-img'))
     const title = node('div', 'bf-info-title')
-    const flip = !!piece && piece.side !== this.view.you
-    const position = piece ? `${flip ? '敌方' : '己方'} · ${this.posLabel(piece.pos)}` : '待部署'
+    const flip = (piece?.side ?? report?.side ?? this.view.you) !== this.view.you
+    const position = piece ? `${flip ? '敌方' : '己方'} · ${report ? '当前 ' : ''}${this.posLabel(piece.pos)}`
+      : !report ? '待部署' : report.id == null ? '单位档案' : '已离场'
     title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${position} · ${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
     banner.append(title)
     wrap.append(banner)
@@ -1142,9 +1170,9 @@ class Battle {
     const limit = piece?.moveLimit ?? unit.moves
     const stats = node('div', 'bf-stats')
     stats.append(
-      this.stat('部署费用', this.costLabel(piece ? unit.cost : this.deployPrice(unit))),
+      this.stat(report ? '基础部署费' : '部署费用', this.costLabel(piece || report ? unit.cost : this.deployPrice(unit))),
       this.stat(piece ? '本回合移动' : '每回合移动', `${limit} 次`),
-      this.stat(ship ? '载员容量' : '攻击类型', ship ? `${cargo.length} / ${unit.capacity}` : tower ? '自动毁灭' : DEATH[unit.damage]),
+      this.stat(ship ? '载员容量' : '攻击类型', ship ? `${piece ? `${cargo.length} / ` : ''}${unit.capacity}` : tower ? '自动毁灭' : DEATH[unit.damage]),
       this.stat(ship ? '可搭载' : '可攻击单位', ship ? names(unit.cargo) || '常规陆军' : tower ? '敌方空军' : names(unit.targets) || '任意敌方'),
     )
     wrap.append(stats)
@@ -1172,7 +1200,7 @@ class Battle {
       : unit.mode === 'bomber' ? '飞往敌军所在格进行移动攻击，往返只付一次费用。'
       : `◎ 自身 · 数字为移动费用（0 免费）${ship ? '' : ' · ✕ 攻击格'}${maps.querySelector('.bf-mx-ram') ? ' · 撞 移动攻击' : ''}`
     wrap.append(node('p', 'bf-hint', `${flip ? '↓ 敌方朝向' : '↑ 己方朝向'}　${legend}`))
-    if (!piece) {
+    if (!piece && !report) {
       const hint = tower ? '点己方陆地战线与前线交界处的「+」部署。'
         : unit.branch === 'air' ? '点击己方机场的高亮格部署。'
           : '点击高亮格部署。「前推」会向前推友军；「登舰」表示部署到运输舰内。'
@@ -1183,7 +1211,7 @@ class Battle {
       const box = node('div', 'bf-cargo-box')
       box.append(node('span', 'bf-meta', '搭载单位'))
       for (const item of cargo) {
-        const row = btn('', () => this.selectPiece(item), 'bf-btn bf-cargo-item')
+        const row = report ? node('div', 'bf-cargo-item') : btn('', () => this.selectPiece(item), 'bf-btn bf-cargo-item')
         const cunit = this.pieceUnit(item)
         row.append(img(artOf(cunit?.icon, cunit ? branchEmblem(cunit) : 'flag', item.uid), 'bf-mini'))
         row.append(node('span', '', cunit?.name ?? `单位${item.uid}`))
@@ -1202,7 +1230,7 @@ class Battle {
     if (unit.description) wrap.append(node('p', 'bf-desc', unit.description))
 
     // 行动提示
-    if (piece && piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command' && !this.view.decision) {
+    if (!report && piece && piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command' && !this.view.decision) {
       const moves = this.idx.moves.get(piece.id)
       const attacks = this.idx.attacks.get(piece.id)
       const hint = node('div', 'bf-actions')

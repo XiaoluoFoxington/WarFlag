@@ -56,6 +56,8 @@ export type Action =
   | { type: 'pass' | 'end' | 'resign' }
 export type Legal = Action & { cost: number }
 export type Command = Action | { type: 'choose'; cid: number } | { type: 'start'; opener: 'random' | Side } | { type: 'leave' | 'rematch' } | { type: 'visibility'; public: boolean }
+export type ReportRef = { side: Side } | { side: Side; uid: number; id?: number } | { zid: number }
+export interface ReportEntry { kind: string; side: Side | null; refs: ReportRef[] }
 export interface View {
   public: boolean
   code: string; rev: number; you: Side; phase: 'lobby' | 'command' | 'reaction' | 'finished' | 'closed'
@@ -67,6 +69,7 @@ export interface View {
   opener?: Side
   matchRev?: number
   plays?: { seq: number; side: Side; zid: number; turn: number }[]
+  logMeta?: ReportEntry[]
   lastMove?: { seq: number; id: number; pos: number } | null
 }
 export interface Session { code: string; token: string; pack: Pack; view: View }

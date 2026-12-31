@@ -51,7 +51,11 @@
 }
 .wf-ws-list:empty,.wf-ws-editor:empty { display:none }
 .wf-ws-list,.wf-ws-editor { min-width:0; overflow-wrap:anywhere }
-.wf-ws-editor { flex:1; overflow:auto; overscroll-behavior:contain; padding:3px 4px 32px }
+.wf-ws-editor {
+  position:relative; flex:1; overflow:auto; overscroll-behavior:contain; padding:0 4px 32px;
+  scrollbar-gutter:stable;
+}
+.wf-ws-editor-inner,.wf-ws-overview { padding-top:3px }
 .wf-ws-split { gap:clamp(12px,1.8vw,24px) }
 .wf-ws-row,.wf-ws-editor-head,.wf-ws-editor-tools { flex-wrap:wrap }
 
@@ -87,16 +91,34 @@
 .wf-ws-editor-head { margin-bottom:16px }
 .wf-ws-editor-head .wf-ws-h2 { flex:1 }
 .wf-ws-editor-tools { gap:5px }
-.wf-ws-subtabs { display:flex; gap:1px; background:var(--ws-line); border:1px solid var(--ws-line); border-bottom:0 }
+.wf-ws-subtabs {
+  position:sticky; top:0; z-index:2; display:flex; gap:1px; background:var(--ws-line);
+  border:1px solid var(--ws-line); border-bottom:0; box-shadow:0 4px 10px #0003;
+}
 .wf-ws-subtab { background:#222928; flex:1 1 0; min-height:44px; font-size:14px; box-shadow:inset 0 -1px var(--ws-line) }
-.wf-ws-subtab[aria-pressed=true] { background:var(--ws-panel); color:var(--ws-gold); font-weight:750; box-shadow:none }
+.wf-ws-subtab[aria-pressed=true] { background:var(--ws-panel); color:var(--ws-gold); font-weight:750; box-shadow:inset 0 2px var(--ws-gold) }
+.wf-workshop .wf-ws-subtab:focus-visible { outline-offset:-4px }
 .wf-ws-form > .wf-ws-section { border-top:0 }
+/* Offset focus and scrollIntoView targets, not the sticky tabs themselves. */
+.wf-ws-section :where(button,input,textarea,select,.wf-hook):not(.wf-picker *) {
+  scroll-margin-top:calc(var(--ws-tabs-height,0px) + var(--ws-jump-inset,0px) + 6px);
+}
 .wf-ws-section {
   border:1px solid var(--ws-line); padding:clamp(18px,2.3vw,32px); background:var(--ws-panel);
   box-shadow:0 12px 25px #0002; min-width:0;
 }
 .wf-ws-hooks { padding:12px }
 .wf-ws-hooks > .wf-ws-btn { margin-top:12px }
+/* Keep only one row pinned on short displays. The jump control belongs to the
+   canvas, not the palette, AI form, or picker dialog. */
+@media (min-height:521px) {
+  .wf-ws-hooks { --ws-jump-height:42px }
+  .wf-ws-hooks .wf-ws-jump {
+    position:sticky; top:var(--ws-tabs-height,0px); z-index:1; height:var(--ws-jump-height);
+    scroll-margin-top:var(--ws-tabs-height,0px); box-shadow:0 4px 10px #0004;
+  }
+  .wf-ws-jump:not([hidden]) + .wf-blocks__canvas { --ws-jump-inset:var(--ws-jump-height) }
+}
 
 /* Rule dossier */
 .wf-ws-overview { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(315px,1fr); gap:20px; align-items:start }

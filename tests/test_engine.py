@@ -311,6 +311,33 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(v['plays'], [dict(seq=1, turn=1, side=0, zid=0), dict(seq=2, turn=1, side=1, zid=1)])
             self.assertNotIn('全民动员', ''.join(v['logs']))
             self.assertIn('发展 的效果被反制', v['logs'][-1])
+            self.assertEqual(v['logMeta'][-1], dict(kind='negate', side=1, refs=[{'zid': 1}, {'zid': 0}, {'side': 1}]))
+            self.assertEqual([m['refs'] for m in v['logMeta'] if m['kind'] == 'draw'], [[{'side': 0}]])
+
+    def test_report_keeps_both_identical_units_after_removal(self):
+        g = self.reset()
+        self.add(0, 0, 17)
+        self.add(0, 1, 12)
+        apply_action(g, self.pack, 0, dict(type='attack', id=1, target=2))
+        view = view_game(json.loads(json.dumps(g)), self.pack, 1)
+        self.assertEqual(len(view['pieces']), 1)
+        attack, loss = view['logMeta'][-2:]
+        units = [dict(uid=0, id=1, side=0), dict(uid=0, id=2, side=1)]
+        self.assertEqual(attack['refs'], units + [dict(side=0)])
+        self.assertEqual(loss['refs'], units[::-1] + [dict(side=1)])
+
+    def test_legacy_log_suffix_and_rolling_window(self):
+        g = self.reset()
+        del g['logMeta']
+        apply_action(g, self.pack, 0, dict(type='end'))
+        self.assertEqual([m['kind'] for m in g['logMeta']], ['turnEnd', 'turnStart', 'income', 'draw'])
+        for _ in range(80):
+            apply_action(g, self.pack, g['active'], dict(type='end'))
+        view = view_game(g, self.pack, 0)
+        self.assertEqual(len(view['logMeta']), len(view['logs']))
+        self.assertEqual(len(g['logMeta']), 300)
+        for m, text in zip(view['logMeta'], view['logs']):
+            self.assertEqual(m['kind'] == 'turnStart', '回合开始' in text)
 
     def test_recycled_identical_plays_keep_distinct_cursors(self):
         g = self.reset()
