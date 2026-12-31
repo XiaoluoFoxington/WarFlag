@@ -29,7 +29,8 @@ function shell(back?: ()=>unknown) {
   reset()
   const screen = el('div','wf-shell'), bar = el('header','wf-bar'), nav = el('div','wf-row')
   const logo = button('', home, 'wf-logo')
-  logo.append(image('/flag.svg','wf-flag'), el('span','','战棋'),el('span','wf-brand','WARFLAG'))
+  logo.append(image('/flag.svg','wf-flag'), el('span','wf-brand','WARFLAG'))
+  logo.setAttribute('aria-label','战棋 · 返回主菜单')
   if (back) nav.append(button('← 返回',back,'wf-link'))
   nav.append(button('玩法说明',help,'wf-link'))
   bar.append(logo,nav); screen.append(bar); app.append(screen)
@@ -41,16 +42,24 @@ function heading(code: string,title:string) {
 function home() {
   sessionKey()
   const screen = shell()
+  screen.classList.add('wf-home')
   const hero = el('div','wf-hero')
   const intro = el('section','wf-intro')
-  intro.append(el('div','wf-kicker','LAN   /   02 PLAYERS'), el('h1','','战棋'), el('p','wf-sub','双人局域网对战　·　自定义规则'))
+  intro.append(el('h1','','战棋'), el('p','wf-sub','双人局域网对战'))
   const primary = el('div','wf-actions')
-  primary.append(button('创建房间',()=>roomForm('create'),'wf-btn wf-primary'), button('加入房间',()=>roomForm('join')))
+  primary.append(button('创建房间',()=>roomForm('create'),'wf-btn wf-primary wf-create'), button('加入房间',()=>roomForm('join'),'wf-btn wf-join'))
   const menu = el('div','wf-actions')
-  menu.append(button('规则工坊',library,'wf-link'),button(`继续对局${tickets().length ? '  ·  '+tickets().length : ''}`,historyScreen,'wf-link'))
+  const count = tickets().length
+  const resume = button('继续对局',historyScreen,'wf-link wf-resume')
+  if (count) {
+    const badge = el('span','wf-badge',String(count))
+    badge.setAttribute('aria-hidden','true'); resume.append(badge)
+  }
+  menu.append(button('规则工坊',library,'wf-link'),resume)
   intro.append(primary,menu)
   const theatre = el('section','wf-theatre')
   theatre.innerHTML = tableArt()
+  theatre.setAttribute('aria-hidden','true')
   hero.append(intro,theatre)
   const foot = el('footer','wf-footer')
   foot.append(el('span','wf-network', addresses.length ? `局域网服务　${addresses[0]}` : `游戏服务　${location.host}`), el('span','wf-meta','WARFLAG   /   1.0'))
@@ -186,6 +195,7 @@ function storeTicket(session:Session, view:View) {
 
 function lobby(screen:HTMLElement, session:Session, view:View, send:(action:Command)=>Promise<void>) {
   const pack = session.pack, host = view.you===0
+  const lastOpener = screen.querySelector<HTMLSelectElement>('.wf-opener select')?.value
   screen.querySelector('.wf-room')?.remove()
   const room = el('div','wf-content wf-room')
   const head = el('div','wf-split'), tools = el('div','wf-row')
@@ -220,8 +230,14 @@ function lobby(screen:HTMLElement, session:Session, view:View, send:(action:Comm
   bottom.append(controls)
   const ready = view.players.every(p=>p && p.cid!==null)
   if(host) {
-    const start = button(ready?'开始对局':'等待双方选择',()=>send({type:'start'}).catch(()=>{}),'wf-btn wf-primary')
-    start.disabled = !ready; bottom.append(start)
+    const launch = el('div','wf-row'), label = el('label','wf-opener','先手')
+    const first = el('select','wf-input')
+    first.add(new Option('随机先手','random'))
+    view.players.forEach((p,i)=>first.add(new Option(`${i?'挑战者':'房主'}${p?' · '+p.name:''}`,String(i))))
+    first.value = lastOpener || 'random'
+    label.append(first)
+    const start = button(ready?'开始对局':'等待双方选择',()=>send({type:'start',opener:first.value==='random'?'random':first.value==='0'?0:1}).catch(()=>{}),'wf-btn wf-primary')
+    start.disabled = !ready; launch.append(label,start); bottom.append(launch)
   } else bottom.append(el('span','wf-hint',ready?'等待房主开始对局':'请双方先选择国家'))
   room.append(bottom,el('p','wf-hint','返回只会断开连接。席位已保存在本机；换设备前请复制个人恢复码，勿发给对手。'))
   screen.append(room)
@@ -232,6 +248,7 @@ function enter(session:Session) {
   sessionKey(session.token)
   let battle: ReturnType<typeof mountBattle> | undefined
   let previous = ''
+  let matchRev: number | undefined
   const channel = new Channel(session,render,notify)
   const send = (action:Command) => channel.send(action)
   function render(view:View) {
@@ -240,23 +257,31 @@ function enter(session:Session) {
       home(); notify('房间已关闭或席位已释放。'); return
     }
     if (previous!==view.phase) storeTicket(session,view)
+    const started = previous==='lobby' || (previous!=='' && view.matchRev!==matchRev)
+    matchRev = view.matchRev
+    if (battle && (view.phase==='lobby' || started)) {
+      battle.destroy(); battle = undefined
+    }
     previous=view.phase
-    if (view.phase==='lobby') lobby(screen,session,view,send)
+    if (view.phase==='lobby') {
+      if (!screen.isConnected) app.append(screen)
+      lobby(screen,session,view,send)
+    }
     else if (!battle) {
       screen.remove()
-      battle = mountBattle(app,{pack:session.pack,token:session.token,notify,send,exit:home},view)
+      battle = mountBattle(app,{pack:session.pack,token:session.token,notify,send,exit:home,started},view)
     } else battle.update(view)
   }
   cleanup = ()=>{ channel.close(); battle?.destroy() }
   render(session.view)
-  if(session.view.phase!=='finished') void channel.poll()
+  void channel.poll()
 }
 
 async function init() {
   try { addresses=(await api<{urls:string[]}>('info')).urls } catch(e){report(e)}
   if (inviteCode) {
     history.replaceState(null,'',location.pathname)
-    const existing = tickets().find(t=>t.code===inviteCode && t.phase!=='finished')
+    const existing = tickets().find(t=>t.code===inviteCode)
     if (existing) { historyScreen(); notify('本机已有这个房间的席位，可直接进入。'); return }
     await roomForm('join'); return
   }

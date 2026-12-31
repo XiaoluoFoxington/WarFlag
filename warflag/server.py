@@ -4,7 +4,7 @@ Room layer on top of ``warflag.engine`` (game rules) and ``warflag.rules``
 (pack validation).  Responsibilities kept here, deliberately outside the game
 engine:
 
-* room lifecycle (create / join / lobby / start / leave / closed),
+* room lifecycle (create / join / lobby / start / rematch / leave / closed),
 * per-seat recovery tokens and their private storage (only a SHA-256 digest is
   persisted, the plaintext token is returned exactly once inside a Session),
 * revision-based optimistic concurrency (stale writes get HTTP 409),
@@ -320,6 +320,8 @@ def create_app(
             view.setdefault("winner", None)
         view["code"] = room["code"]
         view["rev"] = room.get("rev", 0)
+        # A slow client may skip both the result and the next lobby in a poll.
+        view["matchRev"] = game.get("matchRev", 0) if game else 0
         view["you"] = seat
         view["online"] = [_seat_online(room, 0), _seat_online(room, 1)]
         if room.get("status") == "closed":
@@ -385,17 +387,33 @@ def create_app(
                 raise HTTPException(status_code=400, detail="等待双方就座")
             if seats[0].get("cid") is None or seats[1].get("cid") is None:
                 raise HTTPException(status_code=400, detail="等待双方选择国家")
+            opener = action.get("opener", "random")
+            if opener != "random" and (type(opener) is not int or opener not in (0, 1)):
+                raise HTTPException(status_code=400, detail="请选择随机先手、房主先手或客方先手")
             players = [
                 {"name": seats[0]["name"], "cid": seats[0]["cid"]},
                 {"name": seats[1]["name"], "cid": seats[1]["cid"]},
             ]
             try:
-                room["game"] = _engine().new_game(room["pack"], players)
+                room["game"] = _engine().new_game(
+                    room["pack"], players, opener=None if opener == "random" else opener
+                )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc) or "无法开始对局")
             room["status"] = "playing"
             room["rev"] = room.get("rev", 0) + 1
+            room["game"]["matchRev"] = room["rev"]
             _sync_finished(room)
+            return
+
+        if kind == "rematch":
+            if status != "finished":
+                raise HTTPException(status_code=409, detail="对局结束后才能再来一局")
+            if seat != 0:
+                raise HTTPException(status_code=403, detail="只有房主可以开启下一局")
+            room["game"] = None
+            room["status"] = "lobby"
+            room["rev"] += 1
             return
 
         if kind == "leave":
@@ -640,16 +658,6 @@ def create_app(
     ) -> dict:
         code = code.strip().upper()
         _code, seat, _token = _authenticate(code, authorization)
-        info = store.auth_info(code)
-        if info is None:
-            raise HTTPException(status_code=404, detail="房间不存在")
-
-        # Closed/finished rooms never change again: answer immediately so a
-        # reconnecting client cannot leave a long poll hanging.
-        if info["status"] in ("closed", "finished"):
-            _mark(code, seat)
-            return _state_for(code, seat, _token)
-
         _mark(code, seat)
         deadline = time.monotonic() + runtime["poll"]
         next_presence = time.monotonic() + max(1.0, runtime["poll"] / 3.0)
@@ -663,7 +671,8 @@ def create_app(
                 # Seat was freed or closed under us (guest left / host closed):
                 # answer at once instead of idling the poll until the deadline.
                 raise HTTPException(status_code=401, detail="席位已失效")
-            if fresh["status"] in ("closed", "finished") or after is None or after != fresh["rev"]:
+            # A finished game can still return to the lobby for a rematch.
+            if fresh["status"] == "closed" or after is None or after != fresh["rev"]:
                 return _state_for(code, seat, _token)
             now = time.monotonic()
             if now >= next_presence:

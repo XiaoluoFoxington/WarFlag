@@ -154,6 +154,9 @@ class _Tx:
                 "ON CONFLICT(code) DO UPDATE SET data=excluded.data",
                 (self.code, _dumps(game)),
             )
+        else:
+            # Returning to the lobby must not resurrect the old match on read.
+            self.conn.execute("DELETE FROM games WHERE code=?", (self.code,))
         for idx, seat in enumerate(room.get("seats", [])[:SEATS]):
             self.conn.execute(
                 "UPDATE seats SET name=?, cid=?, token_hash=?, joined=?, last_seen=? "

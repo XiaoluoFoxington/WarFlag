@@ -191,10 +191,9 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
     }
     globalCost.hidden = false
     globalCost.addEventListener('input', paintGlobal)
-    body.append(grid)
+    body.append(side)
     root.append(head, sizeRow, body)
     summaryText.textContent = `全图任意位置 · 费用 ${model.global}（往返只消耗一次移动费用）`
-    options.onChange(serialize(model))
     return {
       root,
       refresh(next: string) {
@@ -244,6 +243,10 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
     grid.replaceChildren()
     grid.style.setProperty('--wf-ws-cells', String(model.cells.length))
     grid.hidden = model.global !== null
+    palette.hidden = grid.hidden
+    tools.hidden = grid.hidden
+    sizeRow.hidden = grid.hidden || Boolean(options.lockSize)
+    globalCost.disabled = model.global === null
     const center = (model.cells.length - 1) / 2
     model.cells.forEach((line, r) => line.forEach((value, c) => {
       const origin = r === center && c === center

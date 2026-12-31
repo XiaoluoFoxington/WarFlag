@@ -5,6 +5,8 @@ export type Cleanup = () => void
 /** A labeled control row. */
 export function field(label: string, control: HTMLElement, hint?: string, cls = ''): HTMLElement {
   const wrap = el('div', `wf-ws-field ${cls}`.trim())
+  const input = control.matches('input, select, textarea') ? control : control.querySelector('input, select, textarea')
+  input?.setAttribute('aria-label', label)
   wrap.append(el('span', 'wf-ws-label', label), control)
   if (hint) wrap.append(el('span', 'wf-ws-hint', hint))
   return wrap
@@ -131,18 +133,6 @@ export function actionButton(label: string, onClick: () => void, kind: 'primary'
   node.type = 'button'
   node.addEventListener('click', onClick)
   return node
-}
-
-export function section(title: string, body: HTMLElement, subtitle?: string, open = true): HTMLDetailsElement {
-  const details = el('details', 'wf-ws-section')
-  details.open = open
-  const summary = el('summary', 'wf-ws-summary')
-  summary.append(el('span', 'wf-ws-section-title', title))
-  if (subtitle) summary.append(el('span', 'wf-ws-section-sub', subtitle))
-  const content = el('div', 'wf-ws-section-body')
-  content.append(body)
-  details.append(summary, content)
-  return details
 }
 
 export function row(...children: HTMLElement[]): HTMLElement {

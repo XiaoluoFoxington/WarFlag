@@ -272,7 +272,7 @@ def action_scope(game):
 def _log(game, message: str) -> None:
     logs = game.get("logs") if isinstance(game, dict) else None
     if isinstance(logs, list):
-        logs.append(str(message))
+        logs.append(f"[{game.get('turn', 1)}] {message}")
 
 
 def _pieces(ctx) -> list:
@@ -558,18 +558,16 @@ def _run_simple(ctx, block) -> None:
     value = _value(ctx, block["value"])
     targets = _targets(ctx, block["target"])
 
-    if op == "fee":
+    if op in ("fee", "free"):
+        label = "费用" if op == "fee" else "免费部署次数"
         delta = max(-MAX_STEPS, min(MAX_STEPS, _as_int(value)))
         for ref in targets:
             if ref.kind != "player":
                 continue
-            ref.obj["fee"] = max(0, int(ref.obj.get("fee", 0) or 0) + delta)
-    elif op == "free":
-        delta = max(-MAX_STEPS, min(MAX_STEPS, _as_int(value)))
-        for ref in targets:
-            if ref.kind != "player":
-                continue
-            ref.obj["free"] = max(0, int(ref.obj.get("free", 0) or 0) + delta)
+            before = int(ref.obj.get(op, 0) or 0)
+            ref.obj[op] = max(0, before + delta)
+            if before != ref.obj[op]:
+                _log(ctx.game, f"效果 · {ref.obj.get('name', '玩家')} {label} {before} → {ref.obj[op]}")
     elif op == "draw":
         count = max(0, min(MAX_DRAW, _as_int(value)))
         for ref in targets:
@@ -603,6 +601,7 @@ def _run_simple(ctx, block) -> None:
             hand = ref.obj.get("hand")
             if isinstance(hand, list):
                 hand.append(zid)
+                _log(ctx.game, f"效果 · {ref.obj.get('name', '玩家')} 获得手牌 1 张 · 共 {len(hand)} 张")
     elif op == "hide":
         count = max(0, min(MAX_STEPS, _as_int(value)))
         turn = int(ctx.game.get("turn", 1) or 1)
@@ -611,6 +610,10 @@ def _run_simple(ctx, block) -> None:
             if ref.kind != "piece":
                 continue
             ref.obj["hiddenUntil"] = hidden_until
+        affected = sum(ref.kind == 'piece' for ref in targets)
+        if affected:
+            state = f"隐匿至第 {hidden_until} 回合" if count else "解除隐匿"
+            _log(ctx.game, f"效果 · {affected} 个单位{state}")
 
 
 # --------------------------------------------------------------------------- #

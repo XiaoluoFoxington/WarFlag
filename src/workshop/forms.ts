@@ -1,4 +1,4 @@
-import { el } from '../shell'
+import { confirmAction, el } from '../shell'
 import type { CardDef, CountryDef, Hook, Pack, Terrain, UnitDef } from '../types'
 import { mountBlocks } from '../blocks'
 import type { Cleanup } from './dom'
@@ -14,10 +14,13 @@ import {
 export interface FormHost {
   /** Live working pack (same object graph the editor mutates). */
   pack: Pack
-  /** Debounced autosave + sidebar refresh; keeps focus where it is. */
+  /** Debounced autosave; keeps focus where it is. */
   touch: () => void
   /** Rebuild the current editor from scratch (structural change). */
   rerender: () => void
+  notify: (message: string) => void
+  section: string
+  selectSection: (name: string) => void
 }
 
 export interface FormHandle {
@@ -30,49 +33,58 @@ export interface FormHandle {
 const DEFAULT_MOVE = 'x, 2, x,\n2, o, 2,\nx, 2, x.'
 const DEFAULT_ATTACK = 'x, f, x,\nf, o, f,\nx, f, x.'
 
-export function sectionBox(title: string, body: HTMLElement, subtitle?: string, open = true): HTMLDetailsElement {
-  const details = el('details', 'wf-ws-section')
-  details.open = open
-  const summary = el('summary', 'wf-ws-summary')
-  summary.append(el('span', 'wf-ws-section-title', title))
-  if (subtitle) summary.append(el('span', 'wf-ws-section-sub', subtitle))
-  const content = el('div', 'wf-ws-section-body')
-  content.append(body)
-  details.append(summary, content)
-  return details
+interface Page { name: string; body: HTMLElement; mount?: () => Cleanup }
+
+/** Keep form controls alive across tabs (including in-progress AI drafts). */
+function tabbedForm(host: FormHost, pages: Page[]): FormHandle {
+  const root = el('div', 'wf-ws-form')
+  const nav = el('nav', 'wf-ws-subtabs')
+  nav.setAttribute('aria-label', '编辑分组')
+  const cleanups: Cleanup[] = []
+  root.append(nav)
+  const show = (page: Page) => {
+    pages.forEach((entry, i) => {
+      entry.body.hidden = entry !== page
+      nav.children[i].setAttribute('aria-pressed', String(entry === page))
+    })
+    if (page.mount) {
+      cleanups.push(page.mount())
+      page.mount = undefined
+    }
+  }
+  for (const page of pages) {
+    const button = el('button', 'wf-ws-subtab', page.name)
+    button.type = 'button'
+    button.onclick = () => { show(page); host.selectSection(page.name) }
+    nav.append(button)
+    page.body.classList.add('wf-ws-section')
+    root.append(page.body)
+  }
+  return {
+    root,
+    activate() { show(pages.find(page => page.name === host.section) ?? pages[0]) },
+    destroy() { cleanups.forEach(cleanup => cleanup()) },
+  }
 }
 
-function intro(title: string, subtitle: string, actions: HTMLElement[] = []): HTMLElement {
-  const head = el('div', 'wf-ws-intro')
-  const text = el('div')
-  text.append(el('div', 'wf-ws-kicker', subtitle), el('h2', 'wf-ws-h2', title))
-  const tools = el('div', 'wf-ws-row')
-  tools.append(...actions)
-  head.append(text, tools)
-  return head
-}
-
-/** Mount a hooks editor inside a section body and return its cleanup. */
-function mountHooks(kind: 'unit' | 'country' | 'card', host: HTMLElement, pack: Pack, get: () => Hook[], apply: (hooks: Hook[]) => void, notifyHost: FormHost): Cleanup {
-  return mountBlocks(host, get(), {
-    kind,
-    pack,
-    change: hooks => { apply(hooks); notifyHost.touch() },
-    notify: notification => { host.append(note(notification, 'info')) },
-  })
-}
-
-function hooksSection(kind: 'unit' | 'country' | 'card', pack: Pack, get: () => Hook[], apply: (hooks: Hook[]) => void, host: FormHost, noteText: string): { body: HTMLElement; activate: () => { destroy: Cleanup } } {
+function effects(kind: 'unit' | 'country' | 'card', entity: { hooks: Hook[] }, host: FormHost, cardTarget?: () => CardDef['target']): Page {
   const body = el('div', 'wf-ws-hooks')
-  body.append(note(noteText, 'info'))
   const inner = el('div', 'wf-hooks-host')
   body.append(inner)
+  if (kind === 'unit') {
+    body.append(actionButton('清空效果', () => {
+      confirmAction('清空此单位的所有效果？', '已配置的事件和积木将被删除。', '清空', () => {
+        entity.hooks = []
+        host.rerender()
+      })
+    }, 'danger'))
+  }
   return {
-    body,
-    activate() {
-      const destroy = mountHooks(kind, inner, pack, get, apply, host)
-      return { destroy }
-    },
+    name: '效果积木', body,
+    mount: () => mountBlocks(inner, entity.hooks, {
+      kind, pack: host.pack, cardTarget, notify: host.notify,
+      change: hooks => { entity.hooks = hooks; host.touch() },
+    }),
   }
 }
 
@@ -82,12 +94,7 @@ function hooksSection(kind: 'unit' | 'country' | 'card', pack: Pack, get: () => 
 
 export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
   const pack = host.pack
-  const root = el('div', 'wf-ws-form')
-  const cleanups: Cleanup[] = []
-
-  root.append(intro('单位', `UID ${unit.uid} · ${MODE_LABEL[unit.mode]}`, [
-    actionButton('清空效果', () => { unit.hooks = []; host.rerender() }, 'quiet'),
-  ]))
+  const pages: Page[] = []
 
   const isTower = unit.mode === 'tower'
   const isBomber = unit.mode === 'bomber'
@@ -124,12 +131,12 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
       return wrap
     })(), '切换模式会按玩法规则锁定并修正相关字段'),
   )
-  const descField = field('人类可读描述', multiline(unit.description, value => { unit.description = value; host.touch() }, {
+  const descField = field('单位说明', multiline(unit.description, value => { unit.description = value; host.touch() }, {
     rows: 3, max: 4000, placeholder: '给玩家看的机制说明，建议覆盖每个特殊机制。',
   }), '可空，最多 4000 字')
   descField.classList.add('wf-ws-wide')
   basics.append(descField)
-  root.append(sectionBox('基础信息', basics))
+  pages.push({ name: '基础信息', body: basics })
 
   /* 移动与攻击 */
   const combat = el('div', 'wf-ws-grid')
@@ -137,15 +144,14 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
     kind: 'move', value: unit.movement, locked: isTower, globalOnly: isBomber,
     onChange: text => { unit.movement = text; host.touch() },
   })
-  combat.append(groupField('每次移动范围与费用', movementEditor.root,
-    isTower ? '防空塔不可移动' : isBomber ? '轰炸机可在全图任意位置移动，只需填写单次往返费用' : '数字为移动到该格的费用，x 为不可达，o 为自身'))
+  pages.push({ name: '移动范围', body: groupField('每次移动范围与费用', movementEditor.root) })
   const attackEditor = matrixEditor({
     kind: 'attack', value: unit.attack, locked: isTower || isTransport,
     readonly: isBomber, readonlyNote: '轰炸机只能进行移动攻击，攻击范围锁定为所在格（中心 f）。',
     onChange: text => { unit.attack = text; host.touch() },
   })
   combat.append(groupField('攻击范围', attackEditor.root,
-    isTower ? '防空塔不进行攻击' : isTransport ? '运输舰无法攻击' : isBomber ? '轰炸机只能进行移动攻击，锁定为中心 f' : 'f 为可攻击，o 为自身；中心 f 表示可撞击'))
+    isNormal ? 'f 为可攻击，o 为自身；点击中心格可切换撞击。' : '', 'wf-ws-wide'))
   combat.append(field('攻击类型', isTower || isTransport
     ? el('div', 'wf-ws-locked', '此模式不进行攻击')
     : selectBox(unit.damage, [
@@ -165,7 +171,7 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
     }
     combat.append(groupField('可攻击单位', targetWrap, '留空表示可攻击任意敌方单位'))
   }
-  root.append(sectionBox('移动与攻击', combat))
+  if (!isTower && !isTransport) pages.push({ name: '攻击配置', body: combat })
 
   /* 属性标记 */
   const flags = el('div', 'wf-ws-grid wf-ws-flags')
@@ -180,7 +186,7 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
     flagToggle('机械单位', unit.machine, isTower, '锁定：否', v => { unit.machine = v }, '移动时可撞击敌方陆军'),
     flagToggle('可攻陷单位', unit.capture, !isNormal, isNormal ? '' : '锁定：否', v => { unit.capture = v }, isNormal ? '移动到对方战线底即攻陷' : '仅常规单位可攻陷'),
   )
-  root.append(sectionBox('属性标记', flags))
+  pages.push({ name: '属性标记', body: flags })
 
   /* 运输 */
   if (isTransport) {
@@ -197,7 +203,7 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
       }))
     }
     cargoWrap.append(groupField('可运输单位', chips, '留空表示可运输任意普通陆军单位'))
-    root.append(sectionBox('运输配置', cargoWrap))
+    pages.push({ name: '运输配置', body: cargoWrap })
   }
 
   /* 图标 */
@@ -205,17 +211,8 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
     label: '图标', hint: '建议 128×128，PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
     placeholder: '占位图标', onChange: value => { unit.icon = value; host.touch() },
   })
-  root.append(sectionBox('图标', icon.root))
-
-  /* 效果 */
-  const hooks = hooksSection('unit', pack, () => unit.hooks, value => { unit.hooks = value }, host, '用积木组合这个单位在各类事件发生时触发的效果。')
-  root.append(sectionBox('效果（积木）', hooks.body))
-
-  return {
-    root,
-    activate() { cleanups.push(hooks.activate().destroy) },
-    destroy() { cleanups.forEach(fn => fn()) },
-  }
+  pages.push({ name: '单位图标', body: icon.root }, effects('unit', unit, host))
+  return tabbedForm(host, pages)
 }
 
 /* ------------------------------------------------------------------ */
@@ -224,9 +221,6 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
 
 export function cardForm(card: CardDef, host: FormHost): FormHandle {
   const pack = host.pack
-  const root = el('div', 'wf-ws-form')
-  const cleanups: Cleanup[] = []
-  root.append(intro('战术牌', `ZID ${card.zid}`, []))
 
   const grid = el('div', 'wf-ws-grid')
   grid.append(
@@ -260,25 +254,20 @@ export function cardForm(card: CardDef, host: FormHost): FormHandle {
     host.rerender()
   }, '反制牌用于响应敌方通用战术牌，自身不携带其他效果'))
   grid.append(counterRow)
-  const descField = field('人类可读描述', multiline(card.description, value => { card.description = value; host.touch() }, { rows: 3, max: 4000 }), '可空')
+  const descField = field('战术说明', multiline(card.description, value => { card.description = value; host.touch() }, { rows: 3, max: 4000 }), '可空')
   descField.classList.add('wf-ws-wide')
   grid.append(descField)
-  root.append(sectionBox('基础信息', grid))
 
   const art = artField(card.art, {
     label: '卡面', hint: '建议 540×856，PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡面' },
     placeholder: '占位卡面', onChange: value => { card.art = value; host.touch() },
   })
-  root.append(sectionBox('卡面', art.root))
-
-  if (card.counter) {
-    root.append(sectionBox('效果（积木）', note('反制牌不携带效果。取消勾选「反制牌」后可编辑。', 'warn')))
-  } else {
-    const hooks = hooksSection('card', pack, () => card.hooks, value => { card.hooks = value }, host, '战术牌被打出时触发的效果（作用对象为打出者一侧）。')
-    root.append(sectionBox('效果（积木）', hooks.body))
-    return { root, activate() { cleanups.push(hooks.activate().destroy) }, destroy() { cleanups.forEach(fn => fn()) } }
-  }
-  return { root, activate() {}, destroy() {} }
+  return tabbedForm(host, [
+    { name: '基础信息', body: grid }, { name: '战术卡面', body: art.root },
+    card.counter
+      ? { name: '效果积木', body: note('反制牌不携带效果。取消勾选「反制牌」后可编辑。', 'warn') }
+      : effects('card', card, host, () => card.target),
+  ])
 }
 
 /* ------------------------------------------------------------------ */
@@ -287,21 +276,17 @@ export function cardForm(card: CardDef, host: FormHost): FormHandle {
 
 export function countryForm(country: CountryDef, host: FormHost): FormHandle {
   const pack = host.pack
-  const root = el('div', 'wf-ws-form')
-  const cleanups: Cleanup[] = []
-  root.append(intro('国家', `CID ${country.cid}`, []))
 
   const grid = el('div', 'wf-ws-grid')
   grid.append(
     field('名称', textInput(country.name, value => { country.name = value; host.touch() }, { max: 60, placeholder: '例如：中国' }), '必填'),
     field('初始费用', numberInput(country.fee, value => { country.fee = value; host.touch() }, { min: 0, max: 999 })),
   )
-  const descField = field('人类可读描述', multiline(country.description, value => { country.description = value; host.touch() }, {
+  const descField = field('国家特性', multiline(country.description, value => { country.description = value; host.touch() }, {
     rows: 3, max: 4000, placeholder: '以“特征：描述”的形式说明国家特性。',
   }), '可空')
   descField.classList.add('wf-ws-wide')
   grid.append(descField)
-  root.append(sectionBox('基础信息', grid))
 
   /* 战线分布 */
   const lines = el('div', 'wf-ws-lines')
@@ -323,7 +308,6 @@ export function countryForm(country: CountryDef, host: FormHost): FormHandle {
   }
   const lineBox = el('div')
   lineBox.append(el('p', 'wf-ws-hint', '从左到右共五条战线（主机视角）。'), lines)
-  root.append(sectionBox('战线分布', lineBox))
 
   /* 起始战术牌 */
   const cardBox = el('div', 'wf-ws-chips')
@@ -338,7 +322,6 @@ export function countryForm(country: CountryDef, host: FormHost): FormHandle {
   }
   const cardWrap = el('div')
   cardWrap.append(el('p', 'wf-ws-hint', '开局加入手牌；只能选择通用牌或本国专属牌。'), cardBox)
-  root.append(sectionBox('初始战术牌', cardWrap))
 
   const icon = artField(country.icon, {
     label: '图标', hint: '建议 128×128，PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
@@ -348,10 +331,9 @@ export function countryForm(country: CountryDef, host: FormHost): FormHandle {
     label: '卡背面', hint: '建议 540×856，PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡背面' },
     placeholder: '占位卡背', onChange: value => { country.back = value; host.touch() },
   })
-  root.append(sectionBox('图标与卡背', row(icon.root, back.root)))
-
-  const hooks = hooksSection('country', pack, () => country.hooks, value => { country.hooks = value }, host, '国家始终监听对局事件，用积木描述这个国家的专属效果。')
-  root.append(sectionBox('效果（积木）', hooks.body))
-
-  return { root, activate() { cleanups.push(hooks.activate().destroy) }, destroy() { cleanups.forEach(fn => fn()) } }
+  return tabbedForm(host, [
+    { name: '基础信息', body: grid }, { name: '战线分布', body: lineBox },
+    { name: '初始牌组', body: cardWrap }, { name: '图标卡背', body: row(icon.root, back.root) },
+    effects('country', country, host),
+  ])
 }

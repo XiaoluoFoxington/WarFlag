@@ -35,7 +35,7 @@ class FakeEngine:
     def reset(self) -> None:
         self.view_calls = 0
 
-    def new_game(self, pack, players):
+    def new_game(self, pack, players, opener=None):
         cids = [p["cid"] for p in players]
         for cid in cids:
             if cid not in {c["cid"] for c in pack["countries"]}:
@@ -49,7 +49,7 @@ class FakeEngine:
             ],
             "pieces": [],
             "turn": 1,
-            "active": 0,
+            "active": 0 if opener is None else opener,
             "phase": "command",
             "winner": None,
             "deck": [],
@@ -503,6 +503,36 @@ class LongPollTests(ServerTestBase):
         self.assertEqual(r.status_code, 200)
         self.assertLess(time.monotonic() - start, 0.3)
 
+    def test_finished_poll_waits_for_rematch(self):
+        host = self.create_room()
+        guest = self.join(host["code"]).json()
+        playing = self.start(host, guest)["view"]
+        path = f"/api/rooms/{host['code']}"
+        finished = self.client.post(
+            f"{path}/action", headers=self.auth(host["token"]),
+            json={"rev": playing["rev"], "action": {"type": "resign"}},
+        ).json()
+        self.app.state.runtime["poll"] = 3.0
+        result = {}
+
+        def poll():
+            result["view"] = self.client.get(
+                f"{path}/state?after={finished['rev']}", headers=self.auth(guest["token"])
+            ).json()
+
+        t = threading.Thread(target=poll)
+        t.start()
+        t.join(timeout=0.15)
+        self.assertTrue(t.is_alive(), "Finished rooms should not busy-poll")
+        lobby = self.client.post(
+            f"{path}/action", headers=self.auth(host["token"]),
+            json={"rev": finished["rev"], "action": {"type": "rematch"}},
+        ).json()
+        t.join(timeout=2)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(result["view"]["phase"], "lobby")
+        self.assertEqual(result["view"]["rev"], lobby["rev"])
+
     def test_closed_room_state_returns_immediately(self):
         s = self.create_room()
         code = s["code"]
@@ -719,6 +749,67 @@ class RealEngineTests(unittest.TestCase):
         self.client.close()
         self.tmp.cleanup()
 
+    def test_initiative_and_rematches_preserve_seats_not_game_state(self):
+        pack = _demo()
+        host = self.client.post("/api/rooms", json={"name": "甲", "pack": pack}).json()
+        path = f"/api/rooms/{host['code']}"
+        guest = self.client.post(f"{path}/join", json={"name": "乙"}).json()
+        headers = [{"Authorization": f"Bearer {s['token']}"} for s in (host, guest)]
+        rev = guest["view"]["rev"]
+
+        def act(side, kind, status=200, **args):
+            nonlocal rev
+            response = self.client.post(
+                f"{path}/action", headers=headers[side],
+                json={"rev": rev, "action": {"type": kind, **args}},
+            )
+            self.assertEqual(response.status_code, status, response.text)
+            if status == 200:
+                self.assertEqual(response.json()["rev"], rev + 1)
+                rev += 1
+            return response.json()
+
+        countries = _two_cids(pack)
+        for side, cid in enumerate(countries):
+            act(side, "choose", cid=cid)
+        for invalid in (False, 1.0, 2, "1", None, []):
+            act(0, "start", status=400, opener=invalid)
+        act(1, "start", status=403, opener=1)
+        for opener in (1, 0, "random"):
+            started = act(0, "start", opener=opener)
+            self.assertEqual(started["turn"], 1)
+            self.assertEqual(started["matchRev"], rev)
+            self.assertEqual(started["pieces"], [])
+            self.assertIsNone(started["winner"])
+            active = started["active"]
+            if opener == "random":
+                self.assertIn(active, (0, 1))
+                self.assertIn(f"随机先手：{'甲乙'[active]}", started["logs"])
+            else:
+                self.assertEqual(active, opener)
+                self.assertIn(f"房主指定先手：{'甲乙'[active]}", started["logs"])
+            act(0, "rematch", status=409)
+            self.assertEqual(act(active, "end")["matchRev"], started["matchRev"])
+            finished = act(1, "resign")
+            act(1, "rematch", status=403)
+            lobby = act(0, "rematch")
+            self.assertEqual(lobby["phase"], "lobby")
+            self.assertEqual(lobby["matchRev"], 0)
+            self.assertEqual(lobby["logs"], [])
+            self.assertEqual(lobby["hand"], [])
+            self.assertEqual([p["cid"] for p in lobby["players"]], list(countries))
+            self.assertEqual(self.client.post(
+                f"{path}/action", headers=headers[0],
+                json={"rev": finished["rev"], "action": {"type": "start"}},
+            ).status_code, 409)
+            # A separate server instance must see the cleared game on disk too.
+            with TestClient(create_app(self.db)) as restarted:
+                for side in (0, 1):
+                    session = restarted.get(f"{path}/session", headers=headers[side]).json()
+                    self.assertEqual(session["view"]["you"], side)
+                    self.assertEqual(session["view"]["phase"], "lobby")
+                    self.assertEqual(session["view"]["rev"], rev)
+
     def test_two_seats_start_and_private_hands(self):
         pack = rules.demo_pack()
         s = self.client.post("/api/rooms", json={"name": "甲", "pack": pack}).json()
@@ -800,7 +891,7 @@ class RealEngineTests(unittest.TestCase):
             self.assertEqual(rr.status_code, 200, rr.text)
             self.assertEqual(rr.json()["phase"], "finished")
             self.assertEqual(rr.json()["winner"], 1 - final_rev["you"])
-            # No further writes once finished.
+            # Gameplay actions remain forbidden after the result.
             again = c2.post(
                 f"/api/rooms/{code}/action",
                 json={"rev": rr.json()["rev"], "action": {"type": "end"}}, headers=h,

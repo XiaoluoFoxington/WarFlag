@@ -47,6 +47,23 @@ const shot=async(p,name)=>{
   await p.screenshot({path:resolve(work,`${name}.png`),animations:'disabled'})
   const spill=await p.evaluate(()=>document.documentElement.scrollWidth - window.innerWidth)
   assert.ok(spill<=1,`Unexpected ${spill}px horizontal scroll on ${name}`)
+  const issues=await p.evaluate(()=>{
+    const scrollable=el=>el.clientHeight && el.scrollHeight>el.clientHeight+1 && /auto|scroll/.test(getComputedStyle(el).overflowY)
+    const errors=[]
+    for(const el of document.querySelectorAll('#app *')) {
+      if(!scrollable(el)) continue
+      for(let parent=el.parentElement;parent;parent=parent.parentElement) {
+        if(scrollable(parent)) errors.push(`Nested scroll: ${parent.className} > ${el.className}`)
+      }
+      if(el.closest('.bf-frame')) errors.push(`Scrolling battle region: ${el.className}`)
+    }
+    for(const el of document.querySelectorAll('.bf-cell,.bf-tray button,.bf-tab,.bf-action-buttons button')) {
+      const r=el.getBoundingClientRect()
+      if(r.width && (r.left < -1 || r.right > innerWidth+1 || r.top < -1 || r.bottom > innerHeight+1)) errors.push(`Clipped: ${el.className}`)
+    }
+    return errors
+  })
+  assert.deepEqual(issues,[],name)
 }
 const seat=async p=>p.evaluate(()=>JSON.parse(localStorage.getItem('warflag.seats.v1'))[0])
 async function blankWorkshop() {
@@ -59,12 +76,35 @@ async function blankWorkshop() {
   await tab('单位'); await btn(p,'＋ 新建单位').tap()
   await p.getByPlaceholder('例如：步兵').fill('轻骑兵')
   await shot(p,'unit-phone')
+  await p.locator('.wf-ws-subtab').filter({hasText:'属性标记'}).tap()
   const canCapture=p.getByRole('checkbox',{name:/可攻陷单位/})
   if(!(await canCapture.isChecked())) await canCapture.check()
+  await p.locator('.wf-ws-subtab').filter({hasText:'效果积木'}).tap()
   await p.locator('.wf-blocks__bar-actions').getByText('＋ 新建事件').tap()
   await p.locator('.wf-blocks__palette').getByText('费用增减',{exact:true}).tap()
   await p.locator('.wf-block').first().scrollIntoViewIfNeeded()
   await shot(p,'blocks-phone')
+  await btn(p,'AI 生成').tap()
+  await p.getByLabel('BaseURL').fill('https://model.example/v1')
+  await p.getByLabel('modelId').fill('demo-model')
+  await p.getByLabel('API Key').fill('mock-only-token')
+  await p.getByLabel('效果描述').fill('部署后己方抽两张牌')
+  let responseBody = 'not JSON'
+  await p.route('https://model.example/v1/chat/completions', async route=>{
+    const req=route.request()
+    assert.equal(req.headers().authorization,'Bearer mock-only-token')
+    assert.equal(req.postDataJSON().model,'demo-model')
+    assert.equal(req.postDataJSON().messages.at(-1).content,'部署后己方抽两张牌')
+    await route.fulfill({json:{choices:[{message:{content:responseBody}}]}})
+  })
+  await btn(p,'生成预览').tap()
+  await p.getByText(/未返回完整的 JSON/).waitFor()
+  assert.ok(!(await btn(p,'确认追加').isVisible()))
+  responseBody=JSON.stringify({hooks:[{event:'deploy',when:'after',scope:'unit',blocks:[{op:'draw',target:'self',value:2}]}]})
+  await btn(p,'生成预览').tap()
+  await btn(p,'确认追加').waitFor()
+  await shot(p,'ai-preview')
+  await btn(p,'确认追加').tap()
   await tab('战术牌');await btn(p,'＋ 新建战术牌').tap()
   await p.getByPlaceholder('例如：发展').fill('战术演习')
   await tab('国家');await btn(p,'＋ 新建国家').tap()
@@ -77,6 +117,8 @@ async function blankWorkshop() {
   assert.ok(response.ok(),await response.text())
   const pack=await downloaded(p,btn(p,'导出规则包').first(),'blank-edited.json')
   assert.equal(pack.units[0].hooks[0].blocks[0].op,'fee')
+  assert.equal(pack.units[0].hooks[1].blocks[0].op,'draw')
+  assert.ok(!JSON.stringify(pack).includes('mock-only-token'))
   assert.equal(pack.units[0].name,'轻骑兵')
   assert.equal(pack.countries[0].name,'测试联邦')
   assert.equal(pack.cards[0].name,'战术演习')
@@ -103,6 +145,7 @@ async function workshop(p) {
   await p.locator('.wf-ws-tab').filter({hasText:'单位'}).click()
   await p.locator('.wf-ws-item').filter({hasText:'战斗机'}).click()
   await shot(p,'unit')
+  await p.locator('.wf-ws-subtab').filter({hasText:'效果积木'}).click()
   await p.locator('.wf-blocks').first().scrollIntoViewIfNeeded()
   assert.ok(await p.locator('.wf-block').count()>=3)
   await shot(p,'blocks')
@@ -143,6 +186,7 @@ async function run() {
   const a=await page(1440,900), b=await page(390,844,true)
   await a.goto(url)
   await btn(a,'创建房间').waitFor(); await shot(a,'home')
+  await b.goto(url); await btn(b,'创建房间').waitFor(); await shot(b,'home-phone')
   await workshop(a)
   await btn(a,'开房').first().click()
   await a.getByPlaceholder('输入玩家名').fill('青方')
@@ -158,11 +202,16 @@ async function run() {
   const tb=await seat(b)
   assert.equal(tb.code,ta.code); assert.notEqual(tb.token,ta.token)
   await btn(a,'开始对局').waitFor(); await shot(a,'room'); await shot(b,'room-phone')
+  await a.locator('.wf-opener select').selectOption('0')
   await btn(a,'开始对局').click()
   for (const p of [a,b]) await p.locator('#app > :not(.wf-shell)').waitFor()
+  await a.locator('.ev-banner').getByText('我方先手').waitFor()
+  await b.locator('.ev-banner').getByText('敌方先手').waitFor()
+  await a.locator('.ev-banner').waitFor({state:'detached'})
   await shot(a,'board'); await shot(b,'board-phone')
   const [host,guest]=await Promise.all([api(ta),api(tb)])
   assert.equal(host.phase,'command'); assert.equal(host.rev,guest.rev)
+  assert.equal(host.active,0)
   assert.equal(host.you,0); assert.equal(guest.you,1)
   assert.ok(!('hand' in host.players[1]) && !('deck' in guest))
   const [active,idle] = host.active ? [tb,ta]:[ta,tb]
@@ -182,9 +231,11 @@ async function run() {
     return view
   }
   const choose = async selector=>{
-    const dock = playing.locator('.bf-tab[data-tab="mine"]')
-    if (await dock.isVisible()) await click(dock)
-    await click(playing.locator(selector).first())
+    const tab = playing.locator(`.bf-tab[data-tab="${selector.startsWith('.bf-card')?'hand':'units'}"]`)
+    if (await tab.getAttribute('aria-pressed') !== 'true') await click(tab)
+    const target = playing.locator(selector).first()
+    for(let i=0;i<10 && !(await target.isVisible());i++) await click(btn(playing,'下一页'))
+    await click(target)
   }
   await choose('.bf-unitcard[data-uid="0"]')
   await shot(playing,'deploy')
@@ -197,6 +248,7 @@ async function run() {
   v=await action('move',playing.locator(`.bf-can-move[data-pos="${move.pos}"]`))
   assert.equal(v.pieces[0].pos,move.pos)
   v = await action('end',btn(playing,'结束回合'))
+  await a.locator('.ev-banner').getByText('敌方回合').waitFor()
   assert.equal(v.turn,before.turn+1)
   assert.equal((await api(idle)).active,1-before.active)
   // Exercise the other input mode on the same board. Neither seat is scripted
@@ -225,6 +277,15 @@ async function run() {
   const zid=landed.you===0?4:6
   await choose(`.bf-card[data-zid="${zid}"]`)
   const played=await action('play',zid===4?cell(shore):playing.getByRole('button',{name:/^打出（/}))
+  await Promise.all([a,b].map(p=>p.locator('.ev-reveal .ev-card').waitFor()))
+  await a.screenshot({path:resolve(work,'reveal.png')})
+  await a.locator('.ev-reveal').waitFor({state:'detached'})
+  await btn(b,'战报').tap()
+  await b.locator('.ev-tab').filter({hasText:'弃牌堆'}).tap()
+  await b.locator('.ev-row').first().tap()
+  await b.locator('.ev-sheet .ev-card').waitFor()
+  await btn(b,'关闭').tap()
+  await b.locator('.bf-head .bf-mobile').tap()
   assert.ok(played.logs.some(line=>line.includes('结算战术牌')))
   if(zid===4) assert.equal(played.pieces.find(pc=>pc.id===passenger.id).hiddenUntil,played.turn+1)
   v=await api(active)
@@ -232,10 +293,10 @@ async function run() {
   await shot(a,'fleet')
   await b.setViewportSize({width:844,height:390}); await shot(b,'board-landscape')
   const bottom=b.locator('.bf-board .bf-cell').last()
-  await bottom.scrollIntoViewIfNeeded(); await bottom.tap()
+  await bottom.tap()
   const bottomVisible=await bottom.evaluate(node=>{
     const rect=node.getBoundingClientRect(), frame=node.closest('.bf-boardwrap').getBoundingClientRect()
-    return rect.top>=frame.top-1 && rect.bottom<=frame.bottom+1 && rect.height>=39
+    return rect.top>=frame.top-1 && rect.bottom<=frame.bottom+1 && rect.height>=28 && rect.bottom<=innerHeight
   })
   assert.ok(bottomVisible, 'Last row must be tappable in landscape')
   await shot(b,'landscape-bottom')
@@ -252,8 +313,27 @@ async function run() {
   assert.equal(finished.phase,'finished'); assert.equal(finished.winner,0)
   await a.getByText(/胜利|获胜|胜出/).first().waitFor()
   await shot(a,'result')
+  await btn(a,'再来一局').click()
+  await b.locator('.wf-room').waitFor()
+  await a.locator('.wf-opener select').selectOption('1')
+  await btn(a,'开始对局').click()
+  await b.locator('.bf-end').waitFor()
+  assert.equal((await api(ta)).pieces.length,0)
+  await b.locator('#toast').waitFor({state:'hidden'})
+  for(const [width,height] of [[979,555],[844,390],[568,320],[320,568],[390,844]]) {
+    await b.setViewportSize({width,height})
+    await shot(b,`rematch-${width}`)
+    if (width===979 || width===844 || width===390) assert.equal(await b.locator('.bf-unitcard:visible').count(),8)
+  }
+  await b.locator('.bf-unitcard[data-uid="0"]').tap()
+  await shot(b,'touch-deploy')
+  await b.locator('.bf-can-deploy').first().tap()
+  await b.locator('.bf-piece').first().waitFor()
+  assert.equal((await api(tb)).active,1)
+  assert.equal((await api(ta)).pieces.length,1)
+  assert.equal((await seat(b)).code,ta.code)
   assert.deepEqual(errors,[])
-  console.log('UI: workshop, joins, deployment, movement, embark, sail, disembark, card, landscape, restart, recovery and result passed.')
+  console.log('UI: workshop, mocked AI, joins, deployment, movement, embark, sail, disembark, card reveal, reports, responsive layouts, restart, recovery and rematch passed.')
 }
 try {await run()}
 catch(e) {

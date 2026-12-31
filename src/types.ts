@@ -47,18 +47,22 @@ export type Action =
   | { type: 'counter'; zid: number }
   | { type: 'pass' | 'end' | 'resign' }
 export type Legal = Action & { cost: number }
-export type Command = Action | { type: 'choose'; cid: number } | { type: 'start' } | { type: 'leave' }
+export type Command = Action | { type: 'choose'; cid: number } | { type: 'start'; opener: 'random' | Side } | { type: 'leave' | 'rematch' }
 export interface View {
   code: string; rev: number; you: Side; phase: 'lobby' | 'command' | 'reaction' | 'finished' | 'closed'
   players: [Player, Player | null]; online: [boolean, boolean]; turn: number; active: Side; winner: Side | null
   pieces: Piece[]; hand: number[]; deckCount: number; discard: number[]; logs: string[]; legal: Legal[]
   pending: { side: Side; zid: number; target?: number } | null
+  opener?: Side
+  matchRev?: number
+  plays?: { seq: number; side: Side; zid: number; turn: number }[]
 }
 export interface Session { code: string; token: string; pack: Pack; view: View }
 export type Cleanup = () => void
 export type Notify = (message: string) => void
 export interface BattleContext {
-  pack: Pack; token: string; send: (cmd: Action) => Promise<void>; exit: Cleanup; notify: Notify
+  started: boolean
+  pack: Pack; token: string; send: (cmd: Command) => Promise<void>; exit: Cleanup; notify: Notify
 }
 export interface WorkshopContext {
   draft: Pack; save: (draft: Pack) => Promise<void>; exit: Cleanup; notify: Notify; validate: (pack: Pack) => Promise<void>

@@ -271,6 +271,40 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(g["phase"], "finished")
 
     # -- cards & reaction --------------------------------------------------
+    def test_play_feed_is_public_not_draw_feed_and_survives_reload(self):
+        g = self.reset()
+        g['players'][0]['hand'] = [0]
+        g['players'][1]['hand'] = [1, 2]
+        self.assertEqual(view_game(g, self.pack, 1)['plays'], [])
+        apply_action(g, self.pack, 0, {'type': 'play', 'zid': 0})
+        g = json.loads(json.dumps(g))
+        apply_action(g, self.pack, 1, {'type': 'counter', 'zid': 1})
+        for side in (0, 1):
+            v = view_game(g, self.pack, side)
+            self.assertEqual(v['plays'], [dict(seq=1, turn=1, side=0, zid=0), dict(seq=2, turn=1, side=1, zid=1)])
+            self.assertNotIn('全民动员', ''.join(v['logs']))
+            self.assertIn('发展 的效果被反制', v['logs'][-1])
+
+    def test_recycled_identical_plays_keep_distinct_cursors(self):
+        g = self.reset()
+        g['players'][0]['hand'] = [0]
+        g['deck'] = []
+        self.pack['cards'][0]['hooks'] = [{'event': 'play', 'when': 'after', 'scope': 'self',
+                                         'blocks': [{'op': 'draw', 'target': 'self', 'value': 1}]}]
+        for _ in range(20):
+            apply_action(g, self.pack, 0, {'type': 'play', 'zid': 0})
+        v = view_game(g, self.pack, 1)
+        self.assertEqual(v['discard'], [])
+        self.assertEqual([play['seq'] for play in v['plays']], list(range(5, 21)))
+        self.assertTrue(v['logs'][-1].startswith('[1] 甲 抽牌 1 张'))
+
+    def test_deployment_and_movement_reports_include_coordinates_and_cost(self):
+        g = self.reset()
+        apply_action(g, self.pack, 0, {'type': 'deploy', 'uid': 0, 'pos': 35})
+        self.assertIn('部署 步兵 · A8（1 费，余 49）', g['logs'][-1])
+        apply_action(g, self.pack, 0, {'type': 'move', 'id': 1, 'pos': 30})
+        self.assertIn('A8 → A7（2 费，余 47）', g['logs'][-1])
+
     def test_play_card_reaction_and_pass(self):
         g = self.reset()
         g["players"][0]["hand"] = [0]

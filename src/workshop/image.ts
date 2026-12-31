@@ -149,7 +149,7 @@ export function artField(value: string, options: ArtFieldOptions): ArtField {
   const clear = el('button', 'wf-ws-btn wf-ws-btn-quiet', '清除')
   clear.type = 'button'
   actions.append(choose, clear)
-  side.append(info, actions)
+  side.append(el('span', 'wf-ws-label', options.label), info, actions)
   root.append(preview, side)
 
   let current = value

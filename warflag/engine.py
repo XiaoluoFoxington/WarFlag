@@ -2,7 +2,7 @@
 
 Public entry points (see ``docs/CONTRACT.md``)::
 
-    new_game(pack, players) -> dict
+    new_game(pack, players, opener=None) -> dict
     apply_action(game, pack, side, action) -> None   # raises ValueError(zh)
     view_game(game, pack, side) -> dict
 
@@ -195,7 +195,20 @@ class _Ctx:
         self.pack = pack
 
     def log(self, msg):
-        self.game["logs"].append(str(msg))
+        self.game["logs"].append(f"[{self.game['turn']}] {msg}")
+
+    def play(self, side, card, target=None):
+        # A discard can be recycled in this very action. Broadcast only confirmed
+        # plays (never draws), with a cursor so polling won't replay animations.
+        plays = self.game.setdefault('plays', [])
+        seq = plays[-1]['seq'] + 1 if plays else 1
+        plays.append(dict(seq=seq, turn=self.game['turn'], side=side, zid=card['zid']))
+        del plays[:-16]
+        player = self.game['players'][side]
+        kind = '反制牌' if card['counter'] else '战术牌'
+        chosen = _byid(self.game, target) if target is not None else None
+        aim = f" → {_unit_name(self.pack, chosen)} {_position_name(chosen['pos'])}" if chosen else ''
+        self.log(f"{player['name']} 打出{kind} {card['name']}{aim}（{card['cost']} 费，余 {player['fee']}）")
 
     def draw(self, side):
         if side not in (0, 1):
@@ -203,6 +216,9 @@ class _Ctx:
         if _emit(self, "draw", "before", side=side):
             return None
         zid = _draw_one(self.game, self.pack, side)
+        player = self.game['players'][side]
+        result = '抽牌 1 张' if zid is not None else '无可抽取的牌'
+        self.log(f"{player['name']} {result} · 手牌 {len(player['hand'])} 张")
         _emit(self, "draw", "after", side=side)
         return zid
 
@@ -232,7 +248,7 @@ def _remove_piece(cb, piece, death, source=None):
         return False
     game["pieces"].remove(piece)
     word = {"kill": "被击杀", "remove": "被消灭", "destroy": "被毁灭"}[d]
-    cb.log(f"{_unit_name(cb.pack, piece)}{word}")
+    cb.log(f"{game['players'][piece['side']]['name']} 的{_unit_name(cb.pack, piece)} {_position_name(piece['pos'])} {word}")
     _emit(cb, d, "after", side=piece["side"], unit=piece, source=source)
     return True
 
@@ -310,10 +326,12 @@ def _begin_turn(game, pack, cb, side):
         if pc["side"] == side:
             pc["moved"] = 0
             pc["attacked"] = False
+    player = game['players'][side]
+    cb.log(f"第 {game['turn']} 回合开始 · {player['name']} 指挥")
     _emit(cb, "turnStart", "before", side=side)
     if not _emit(cb, "income", "before", side=side):
         game["players"][side]["fee"] += 8
-        cb.log(f"{game['players'][side]['name']} 获得 8 费用")
+        cb.log(f"{player['name']} 获得 8 费用 · 现有 {player['fee']}")
     _emit(cb, "income", "after", side=side)
     cb.draw(side)
     _emit(cb, "turnStart", "after", side=side)
@@ -331,7 +349,7 @@ def _check_win(game, pack, cb):
             game["phase"] = "finished"
             game["pending"] = None
             game["pendingPlay"] = None
-            game["logs"].append(f"{game['players'][s]['name']} 战败，{game['players'][1 - s]['name']} 获胜")
+            cb.log(f"{game['players'][s]['name']} 战败，{game['players'][1 - s]['name']} 获胜")
             _emit(cb, "defeat", "after", side=s, unit=None)
             return
 
@@ -368,8 +386,11 @@ def new_game(pack, players, opener=None):
                 "hand": [],
             }
         )
-    if opener not in (0, 1):
+    random_opener = opener is None
+    if random_opener:
         opener = random.randrange(2)
+    elif type(opener) is not int or opener not in (0, 1):
+        raise ValueError("先手座位无效")
     game = {
         "players": ps,
         "pieces": [],
@@ -392,7 +413,8 @@ def new_game(pack, players, opener=None):
             if _card(pack, zid) is not None:
                 p["hand"].append(zid)
     game["logs"].append(f"{ps[0]['name']} 对 {ps[1]['name']}")
-    game["logs"].append(f"随机先手：{ps[opener]['name']}")
+    initiative = "随机先手" if random_opener else "房主指定先手"
+    game["logs"].append(f"{initiative}：{ps[opener]['name']}")
     with action_scope(game):
         _begin_turn(game, pack, _Ctx(game, pack), opener)
     return game
@@ -428,6 +450,8 @@ def view_game(game, pack, side):
         "deckCount": len(game["deck"]),
         "discard": list(game["discard"]),
         "logs": game["logs"][-300:],
+        "opener": game.get('opener', (game['active'] + game['turn'] - 1) % 2),
+        "plays": [dict(play) for play in game.get('plays', [])],
         "legal": _legal_actions(game, pack, side),
         "pending": pending,
     }
@@ -749,7 +773,7 @@ def _tower_intercept(cb, pc, landing):
         tu = _unit(pack, t["uid"])
         if t["side"] == zone and t.get("carrier") is None and tu and tu.get("mode") == "tower":
             if board.tower_column(t["pos"]) == x and _remove_piece(cb, pc, "destroy", source=t):
-                cb.log(f"{_unit_name(pack, pc)} 被防空塔毁灭")
+                cb.log(f"{_position_name(t['pos'])} 拦截 {_unit_name(pack, pc)} · {_position_name(landing)}")
                 return True
     return False
 
@@ -780,7 +804,7 @@ def _auto_fire(cb, mover, landing):
         removed = _remove_piece(cb, mover, eu.get("damage", "kill"), source=e)
         _emit(cb, "auto", "after", side=e["side"], unit=e, source=mover)
         if removed:
-            cb.log(f"{_unit_name(pack, mover)} 被自动攻击消灭")
+            cb.log(f"{_unit_name(pack, e)} {_position_name(e['pos'])} 自动攻击 → {_unit_name(pack, mover)} {_position_name(landing)}")
             return True
     return False
 
@@ -800,7 +824,7 @@ def _try_capture(cb, pc):
     if _emit(cb, "capture", "before", side=enemy, unit=pc):
         return
     defender["lost"].append(x)
-    cb.log(f"{game['players'][pc['side']]['name']} 攻陷第 {x + 1} 列战线")
+    cb.log(f"{game['players'][pc['side']]['name']} 攻陷 {chr(65+x)} 战线 · {defender['name']} 已失守 {len(defender['lost'])}/4")
     _emit(cb, "capture", "after", side=enemy, unit=pc)
 
 
@@ -851,18 +875,21 @@ def _apply_deploy(cb, side, action):
         for pid, newpos in plan.items():
             mover = _byid(game, pid)
             if mover:
+                cb.log(f"{_unit_name(pack, mover)} 前推 · {_position_name(mover['pos'])} → {_position_name(newpos)}")
                 mover["pos"] = newpos
                 for c in game["pieces"]:
                     if c.get("carrier") == mover["id"]:
                         c["pos"] = newpos
     if p["free"] > 0:
         p["free"] -= 1
+        payment = f"免费，剩 {p['free']} 次"
     else:
         p["fee"] -= unit['cost']
+        payment = f"{unit['cost']} 费，余 {p['fee']}"
     game["nextId"] = cand["id"] + 1
     game["pieces"].append(cand)
     where = "（运输舰内）" if carrier is not None else ""
-    cb.log(f"{p['name']} 部署 {unit.get('name', uid)}{where}")
+    cb.log(f"{p['name']} 部署 {unit['name']}{where} · {_position_name(pos)}（{payment}）")
     _emit(cb, "deploy", "after", side=side, unit=cand)
 
 
@@ -900,7 +927,8 @@ def _apply_move(cb, side, action):
     pc['moved'] += 1
     pc['carrier'] = plan['carrier']['id'] if kind == 'load' else None
     pc['pos'] = target
-    cb.log(f"{p['name']} 的{unit['name']} 移动至 {_position_name(target)}（{cost} 费）")
+    verb = {'load': '登舰', 'disembark': '离舰', 'ram': '突击', 'bomber': '轰炸'}.get(kind, '移动')
+    cb.log(f"{p['name']} 的{unit['name']} {verb} · {_position_name(origin)} → {_position_name(target)}（{cost} 费，余 {p['fee']}）")
     if kind != 'load':
         # Resolve interception at the landing cell before a movement attack.
         if not _tower_intercept(cb, pc, target) and _alive(game, pc):
@@ -914,7 +942,9 @@ def _apply_move(cb, side, action):
             if kind == 'bomber' or (victim and _alive(game, victim)):
                 pc['pos'] = origin
                 if kind == 'bomber':
-                    cb.log(f"{unit['name']} 已返回机场")
+                    cb.log(f"{unit['name']} 已返回{_position_name(origin)}")
+                else:
+                    cb.log(f"{unit['name']} 突击受阻 · 退回 {_position_name(origin)}")
             for cargo in game['pieces']:
                 if cargo.get('carrier') == pc['id']:
                     cargo['pos'] = pc['pos']
@@ -924,7 +954,9 @@ def _apply_move(cb, side, action):
 
 def _position_name(pos):
     if board.is_airfield(pos):
-        return '机场'
+        return f'机场 {pos % 2 + 1}'
+    if board.is_tower(pos):
+        return f'防空塔 {chr(65 + board.tower_column(pos))}'
     x, y = board.xy_of(pos)
     return f'{chr(65+x)}{y+1}'
 
@@ -948,9 +980,9 @@ def _apply_attack(cb, side, action):
         raise ValueError("目标不在攻击范围内")
     if _emit(cb, "attack", "before", side=side, unit=pc, source=target) or not _alive(game, pc):
         return
+    cb.log(f"{game['players'][side]['name']} 的{unit['name']} {_position_name(pc['pos'])} 攻击 {_unit_name(pack, target)} {_position_name(target['pos'])}")
     _remove_piece(cb, target, unit.get("damage", "kill"), source=pc)
     pc["attacked"] = True
-    cb.log(f"{_unit_name(pack, pc)} 攻击 {_unit_name(pack, target)}")
     _emit(cb, "attack", "after", side=side, unit=pc, source=target)
 
 
@@ -1003,7 +1035,7 @@ def _apply_play(cb, side, action):
     p["fee"] -= cost
     p["hand"].remove(zid)
     game["discard"].append(zid)
-    cb.log(f"{p['name']} 打出战术牌 {card.get('name', zid)}")
+    cb.play(side, card, target)
     if card.get("country") is None and not card.get("counter") and _has_counter(game, pack, 1 - side):
         game["pending"] = {"side": 1 - side, "zid": zid}
         if target is not None:
@@ -1049,16 +1081,18 @@ def _apply_counter(cb, side, action):
     game["pending"] = None
     game["pendingPlay"] = None
     game["phase"] = "command"
-    cb.log(f"{p['name']} 打出反制牌 {card.get('name', zid)}")
+    cb.play(side, card)
     if not _emit(cb, "play", "before", side=side, card=card, chosen=None):
         _emit(cb, "play", "after", side=side, card=card, chosen=None)
-    cb.log("原战术牌效果被反制")
+    original = _card(pack, pend['zid'])
+    cb.log(f"战术牌 {original['name']} 的效果被反制")
 
 
 def _apply_end(cb, side):
     game = cb.game
     _emit(cb, "turnEnd", "before", side=side)
     _emit(cb, "turnEnd", "after", side=side)
+    cb.log(f"{game['players'][side]['name']} 结束回合 · 余 {game['players'][side]['fee']} 费")
     game["turn"] += 1
     _begin_turn(game, cb.pack, cb, 1 - side)
 

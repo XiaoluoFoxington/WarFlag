@@ -78,7 +78,7 @@ export class Channel {
     if (this.retry) this.notify('已重新连接')
     this.retry = 0
     this.receive(view)
-    if (view.phase !== 'finished' && view.phase !== 'closed' && !this.abort.signal.aborted) {
+    if (view.phase !== 'closed' && !this.abort.signal.aborted) {
       this.retryTimer = window.setTimeout(() => void this.poll(), 80)
     }
   }

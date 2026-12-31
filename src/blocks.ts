@@ -5,7 +5,8 @@
  * 数据模型严格等于 src/types.ts 的 Block / Hook（导出时不夹带任何 UI 内部字段）。
  * 交互同时支持鼠标拖拽与触屏/键盘点选。
  */
-import type { Block, Death, Field, Hook, Notify, Pack, Target, Value } from './types'
+import type { Block, CardDef, Death, Field, Hook, Notify, Pack, Target, Value } from './types'
+import { checkGenerated, connections, generateEffects, instructions } from './effect-ai'
 import { api } from './net'
 import './blocks.css'
 
@@ -14,6 +15,7 @@ export type BlocksKind = 'unit' | 'country' | 'card'
 export interface BlocksOptions {
   kind: BlocksKind
   pack: Pack
+  cardTarget?: () => CardDef['target']
   change: (hooks: Hook[]) => void
   notify: Notify
 }
@@ -234,7 +236,7 @@ function validateHooks(input: unknown): Hook[] {
     if (!isObj(v)) throw new Error(`${path} 的取值必须是数字、变量或目标信息。`)
     const keys = Object.keys(v)
     if ('variable' in v) {
-      if (keys.length !== 1 || typeof v.variable !== 'string' || v.variable.length === 0) throw new Error(`${path} 的变量引用不合法。`)
+      if (keys.length !== 1 || typeof v.variable !== 'string' || !v.variable.trim()) throw new Error(`${path} 的变量引用不合法。`)
       return
     }
     if (keys.length !== 2 || !('target' in v) || !('field' in v)) throw new Error(`${path} 的目标信息必须且只能包含 target 与 field。`)
@@ -267,7 +269,7 @@ function validateHooks(input: unknown): Hook[] {
         if (typeof raw.target !== 'string' || !TARGETS.has(raw.target)) throw new Error(`${here} 的目标不合法。`)
       } else if (op === 'set') {
         expect('op', 'name', 'value')
-        if (typeof raw.name !== 'string' || raw.name.length === 0) throw new Error(`${here} 的变量名不能为空。`)
+          if (typeof raw.name !== 'string' || !raw.name.trim()) throw new Error(`${here} 的变量名不能为空。`)
         walkValue(raw.value, `${here}的取值`)
       } else if (op === 'if') {
         expect('op', 'left', 'cmp', 'right', 'then', 'else')
@@ -307,6 +309,34 @@ function validateHooksSafe(hooks: Hook[]): Hook[] {
   }
 }
 
+function previewEffect(hook: Hook, kind: BlocksKind): HTMLElement {
+  const box = elem('section', 'wf-ai__event')
+  const scope = SCOPE_META[kind].find(s => s.id === hook.scope)!.label
+  box.append(elem('strong', '', `${EVENT_BY_ID[hook.event].label}${hook.when === 'after' ? '之后' : '之前'} · ${scope}`))
+  const describe = (val: Value) => typeof val === 'number' ? String(val) : 'variable' in val ? `「${val.variable}」`
+    : `${TARGET_BY_ID[val.target].label}的${FIELD_BY_ID[val.field].label}`
+  const lines: string[] = []
+  function walk(list: Block[], indent: string) {
+    for (const b of list) {
+      const op = BLOCK_META.find(m => m.type === b.op)!.label
+      if (b.op === 'if') {
+        lines.push(`${indent}如果 ${describe(b.left)} ${b.cmp} ${describe(b.right)}`)
+        walk(b.then, indent + '　')
+        if (b.else.length) { lines.push(indent + '否则'); walk(b.else, indent + '　') }
+      } else if (b.op === 'set') lines.push(`${indent}${op} ${b.name} = ${describe(b.value)}`)
+      else {
+        const target = 'target' in b ? ' · ' + TARGET_BY_ID[b.target].label : ''
+        const value = 'value' in b ? ' · ' + (b.op === 'give' ? 'ZID ' : '') + describe(b.value) : ''
+        lines.push(`${indent}${op}${target}${value}`)
+        if ('body' in b) walk(b.body, indent + '　')
+      }
+    }
+  }
+  walk(hook.blocks, '')
+  box.append(elem('div', '', lines.join('\n')))
+  return box
+}
+
 /* 结构化类型：显式声明，避免联合类型在闭包里丢失收窄。 */
 type ValueOpBlock = { op: 'fee' | 'free' | 'hide' | 'draw' | 'give'; target: Target; value: Value }
 type DeathOpBlock = { op: Death; target: Target }
@@ -332,7 +362,6 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   let focusList: Block[] | null = null
   let dragPayload: { kind: 'new'; type: BlockType } | { kind: 'move'; id: number } | null = null
   let focusHintEl: HTMLElement | null = null
-  const documentListeners: (() => void)[] = []
 
   const idMap = new WeakMap<object, number>()
   const objMap = new Map<number, Block>()
@@ -876,7 +905,8 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
    * ================================================================ */
 
   function openPicker(onPick: (block: Block) => void): void {
-    const backdrop = elem('div', 'wf-picker')
+    const backdrop = elem('dialog', 'wf-picker')
+    backdrop.setAttribute('aria-label', '添加积木')
     const panel = elem('div', 'wf-picker__panel')
     const head = elem('div', 'wf-picker__head')
     head.append(elem('span', 'wf-picker__title', '添加积木'))
@@ -925,23 +955,16 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     }
     search.addEventListener('input', filter)
 
-    const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') {
-        ev.preventDefault()
-        teardown()
-      }
-    }
     function teardown(): void {
-      document.removeEventListener('keydown', onKey)
-      backdrop.remove()
+      backdrop.close()
     }
-    document.addEventListener('keydown', onKey)
-    documentListeners.push(() => document.removeEventListener('keydown', onKey))
+    backdrop.addEventListener('close', () => backdrop.remove(), { once: true })
     close.addEventListener('click', teardown)
     backdrop.addEventListener('click', (ev) => {
       if (ev.target === backdrop) teardown()
     })
     root.append(backdrop)
+    backdrop.showModal()
     search.focus()
   }
 
@@ -1116,27 +1139,32 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   const newBtn = button('wf-btn wf-btn--primary', '＋ 新建事件', '新增一个事件积木组')
   const importBtn = button('wf-btn', '导入', '从 .json 文件导入效果积木')
   const exportBtn = button('wf-btn', '导出', '把当前效果积木导出为 .json 文件')
+  const aiBtn = button('wf-btn wf-ai-open', 'AI 生成', '用一句话生成效果积木')
   const helpBtn = button('wf-btn', '说明', '查看积木与事件说明')
-  helpBtn.setAttribute('aria-expanded', 'false')
-  barActions.append(newBtn, importBtn, exportBtn, helpBtn)
+  barActions.append(newBtn, aiBtn, importBtn, exportBtn, helpBtn)
   bar.append(titles, barActions)
   inner.append(bar)
 
   const help = elem('div', 'wf-blocks__help')
   help.hidden = true
   for (const section of buildHelp()) help.append(section)
-  helpBtn.addEventListener('click', () => {
-    help.hidden = !help.hidden
-    helpBtn.setAttribute('aria-expanded', String(!help.hidden))
-  })
   inner.append(help)
 
   const layout = elem('div', 'wf-blocks__layout')
   const palette = elem('aside', 'wf-blocks__palette')
-  palette.append(elem('div', 'wf-palette__title', '积木库'), elem('div', 'wf-palette__hint', '拖到右侧，或点一下插入到当前插入点'))
-  for (const g of BLOCK_GROUPS) {
+  const paletteTabs = elem('div', 'wf-palette__tabs')
+  paletteTabs.append(elem('div', 'wf-palette__title', '积木库'))
+  palette.append(paletteTabs)
+  for (const g of ['效果', '逻辑', '内部'] as const) {
     const sec = elem('div', 'wf-palette__group')
-    sec.append(elem('div', 'wf-palette__group-title', g))
+    const tab = button('wf-palette__tab', g)
+    tab.setAttribute('aria-pressed', String(g === '效果'))
+    sec.hidden = g !== '效果'
+    tab.onclick = () => {
+      paletteTabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === tab)))
+      palette.querySelectorAll<HTMLElement>('.wf-palette__group').forEach(group => { group.hidden = group !== sec })
+    }
+    paletteTabs.append(tab)
     for (const m of BLOCK_META.filter((x) => x.group === g)) {
       const chip = button('wf-chip wf-chip--' + groupKey(g), '')
       chip.title = m.desc
@@ -1172,9 +1200,132 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
 
   root.append(inner)
 
+  /* ---- AI 编译：仅在用户主动请求时连接模型；确认前不写入草稿。 ---- */
+  const ai = elem('div', 'wf-ai')
+  ai.hidden = true
+  inner.append(ai)
+  const settings = elem('div', 'wf-ai__settings')
+  ai.append(settings)
+  function input(label: string, hint: string, type = 'text') {
+    const field = elem('label', 'wf-ai__field', label)
+    const control = elem('input')
+    control.type = type
+    control.placeholder = hint
+    control.autocomplete = 'off'
+    control.spellcheck = false
+    field.append(control)
+    settings.append(field)
+    return control
+  }
+  const base = input('BaseURL', 'https://api.example.com/v1', 'url')
+  const modelId = input('modelId', '模型编号')
+  const key = input('API Key', '无需密钥时留空', 'password')
+  const prompt = input('效果描述', { unit: '部署后，己方获得 2 费用', card: '打出后，己方抽两张牌', country: '己方回合开始时获得一次免费部署' }[kind])
+  prompt.maxLength = 2000
+  const config = connections.get(opts.pack)
+  if (config) { base.value = config.baseURL; modelId.value = config.modelId; key.value = config.apiKey }
+  const tools = elem('div', 'wf-ai__tools')
+  const generate = button('wf-btn wf-btn--primary', '生成预览')
+  const cancel = button('wf-btn', '取消生成')
+  const forget = button('wf-btn', '清除密钥')
+  cancel.hidden = true
+  const feedback = elem('div', 'wf-ai__status')
+  feedback.setAttribute('role', 'status')
+  const preview = elem('div', 'wf-ai__preview')
+  const apply = button('wf-btn wf-btn--primary', '确认追加')
+  apply.hidden = true
+  tools.append(generate, cancel, forget)
+  ai.append(elem('div', 'wf-ai__note', '浏览器直连 OpenAI 兼容接口，发送描述和积木规则。仅使用可信地址，需支持跨域。密钥仅在本次工坊中保留，不随规则包保存。'), tools, feedback, preview, apply)
+  let request: AbortController | null = null
+  let pending: Hook[] = []
+  function resetPreview() {
+    pending = []
+    preview.replaceChildren()
+    apply.hidden = true
+    feedback.textContent = ''
+  }
+  function showSection(section: HTMLElement) {
+    layout.hidden = section !== layout
+    help.hidden = section !== help
+    ai.hidden = section !== ai
+    aiBtn.setAttribute('aria-expanded', String(!ai.hidden))
+    helpBtn.setAttribute('aria-expanded', String(!help.hidden))
+    aiBtn.textContent = ai.hidden ? 'AI 生成' : '返回编辑'
+    helpBtn.textContent = help.hidden ? '说明' : '返回编辑'
+    if (ai.hidden) request?.abort()
+  }
+  showSection(layout)
+  aiBtn.onclick = () => showSection(ai.hidden ? ai : layout)
+  helpBtn.onclick = () => showSection(help.hidden ? help : layout)
+  settings.oninput = resetPreview
+  base.oninput = () => { key.value = ''; connections.delete(opts.pack) }
+  forget.onclick = () => { key.value = ''; connections.delete(opts.pack) }
+  cancel.onclick = () => request?.abort()
+  prompt.onkeydown = ev => { if (ev.key === 'Enter' && !ev.isComposing) generate.click() }
+  generate.onclick = async () => {
+    if (request) return
+    resetPreview()
+    const controller = request = new AbortController()
+    const { signal } = controller
+    const timeout = window.setTimeout(() => controller.abort('timeout'), 60000)
+    const connection = { baseURL: base.value.trim(), apiKey: key.value.trim(), modelId: modelId.value.trim() }
+    connections.set(opts.pack, connection)
+    const fields = [base, key, modelId, prompt, generate, forget]
+    fields.forEach(f => { f.disabled = true })
+    cancel.hidden = false
+    feedback.textContent = '正在生成效果…'
+    try {
+      const terms = (rows: { id: string; label: string }[]) => rows.map(r => r.id + '=' + r.label).join('、')
+      const target = opts.cardTarget?.()
+      const schema = instructions(kind, target, [
+        'event：' + terms(kind === 'card' ? EVENT_META.filter(e => e.id === 'play') : EVENT_META),
+        'scope：' + terms(SCOPE_META[kind]),
+        'target：' + terms(TARGET_META),
+        'field：' + terms(FIELD_META),
+      ].join('\n'))
+      const raw = await generateEffects(connection, prompt.value.trim(), schema, signal)
+      signal.throwIfAborted()
+      const hooks = validateHooks(raw)
+      checkGenerated(hooks, kind, opts.pack, target)
+      feedback.textContent = '正在校验积木…'
+      await api('validate-entity', { version: 1, kind: 'hooks', data: hooks }, undefined, signal)
+      signal.throwIfAborted()
+      pending = hooks
+      preview.replaceChildren(...hooks.map(h => previewEffect(h, kind)))
+      feedback.textContent = `已校验 ${hooks.length} 个事件。请核对效果，确认后追加，保留已有事件。`
+      apply.hidden = false
+    } catch (err) {
+      feedback.textContent = signal.aborted ? signal.reason === 'timeout' ? '请求超时，请重试。' : '生成已取消。'
+        : err instanceof Error ? err.message : '生成失败，请重试。'
+    } finally {
+      clearTimeout(timeout)
+      request = null
+      cancel.hidden = true
+      fields.forEach(f => { f.disabled = false })
+    }
+  }
+  apply.onclick = () => {
+    if (destroyed || !pending.length) return
+    try {
+      checkGenerated(pending, kind, opts.pack, opts.cardTarget?.())
+      validateHooks([...model, ...pending])
+    } catch (err) { feedback.textContent = err instanceof Error ? err.message : '追加失败。'; return }
+    const first = model.length
+    model.push(...pending)
+    focusList = pending[0].blocks
+    resetPreview()
+    showSection(layout)
+    commitNow()
+    renderCanvas()
+    canvas.children[first]?.scrollIntoView({ block: 'nearest' })
+  }
+
   /* ---- 新建 ---- */
   newBtn.addEventListener('click', () => {
-    model.push(makeHook())
+    showSection(layout)
+    const created = makeHook()
+    model.push(created)
+    focusList = created.blocks
     commitNow()
     renderCanvas()
     const cards = canvas.querySelectorAll('.wf-hook')
@@ -1229,6 +1380,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         }
       }
       if (destroyed) return
+      showSection(layout)
       model.splice(0, model.length, ...loaded)
       focusList = null
       commitNow()
@@ -1401,8 +1553,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     if (destroyed) return
     flush()
     destroyed = true
-    for (const off of documentListeners) off()
-    documentListeners.length = 0
+    request?.abort()
     root.removeEventListener('keydown', rootKey)
     document.querySelectorAll('.wf-dropline').forEach((n) => n.remove())
     root.classList.remove('wf-blocks')
