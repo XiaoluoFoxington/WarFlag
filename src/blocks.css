@@ -8,6 +8,9 @@
   --bk-muted: #adb2a9;
   --bk-effect: #95c4dd;
   --bk-logic: #e3b866;
+  --bk-rule: #bcace5;
+  --bk-state: #9cd6ad;
+  --bk-interaction: #efadca;
   --bk-internal: #e5907b;
   container: effects / inline-size;
   min-width: 0;
@@ -22,6 +25,8 @@
 .wf-blocks button:disabled {opacity:.5}
 .wf-blocks :is(input, select) {background:var(--bk-inset); padding:5px 9px; border:1px solid #52574c; min-height:34px; color:inherit}
 .wf-blocks :is(input, select):focus-visible {outline:1px solid var(--bk-gold); outline-offset:1px}
+.wf-blocks :is(.wf-param.is-missing select,input:invalid) {border-color:var(--bk-internal); color:var(--bk-internal)}
+.wf-blocks__invalid {color:var(--bk-internal); border-left:3px solid; background:var(--bk-inset); padding:12px; line-height:1.6}
 .wf-blocks .wf-btn--primary, .wf-blocks .wf-btn--primary:hover:not(:disabled) {background:var(--bk-gold); color:#1a1a11; border-color:var(--bk-gold)}
 .wf-blocks .wf-btn--primary:hover:not(:disabled) {filter:brightness(1.1)}
 .wf-blocks .wf-ai-open {border-color:#947947; color:var(--bk-gold); background:repeating-linear-gradient(125deg,#e7ba6709 0 5px,transparent 5px 11px),#28251d}
@@ -46,15 +51,19 @@
 .wf-blocks .wf-chip {display:flex; align-items:center; justify-content:center; gap:6px; cursor:grab; padding:5px 10px}
 .wf-chip__dot {width:5px; height:5px; background:var(--bk-effect)}
 .wf-chip--logic .wf-chip__dot {background:var(--bk-logic)}
+.wf-chip--rule .wf-chip__dot {background:var(--bk-rule)}
+.wf-chip--state .wf-chip__dot {background:var(--bk-state)}
+.wf-chip--interaction .wf-chip__dot {background:var(--bk-interaction)}
 .wf-chip--internal .wf-chip__dot {background:var(--bk-internal)}
 .wf-chip:active {cursor:grabbing}
-.wf-empty {display:grid; justify-items:center; gap:10px; padding-block:30px; text-align:center; border-style:dashed}
+.wf-empty {display:flex; flex-wrap:wrap; justify-content:center; gap:10px; padding-block:30px; text-align:center; border-style:dashed}
+.wf-empty > div {flex-basis:100%}
 .wf-empty__title {font-size:16px; font-weight:650}
 .wf-empty__text {color:var(--bk-muted); font-size:13px}
 
 /* Event sequence and draggable instructions. */
 .wf-hook {border:1px solid var(--bk-line); background:#151917}
-.wf-hook__hat, .wf-hook__scope, .wf-block__head, .wf-block__sentence, .wf-block__actions, .wf-hook__actions, .wf-value, .wf-value__seg {display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; max-width:100%}
+.wf-hook__hat, .wf-hook__scope, .wf-block__head, .wf-block__sentence, .wf-block__actions, .wf-hook__actions, .wf-value, .wf-value__seg, .wf-param, .wf-choice__head {display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; max-width:100%}
 .wf-hook__hat, .wf-hook__scope {padding:9px 10px}
 .wf-hook__hat {border-bottom:1px solid var(--bk-line); background:linear-gradient(110deg,#383323,#252720)}
 .wf-hook__badge {font-weight:700; color:var(--bk-gold)}
@@ -70,13 +79,26 @@
 .wf-blocks .wf-list__add {align-self:flex-start; border-style:dashed; background:transparent; color:var(--bk-muted)}
 .wf-block {--bk-mark:var(--bk-effect); border-left:3px solid var(--bk-mark); background:var(--bk-surface)}
 .wf-block--logic {--bk-mark:var(--bk-logic)}
+.wf-block--rule {--bk-mark:var(--bk-rule)}
+.wf-block--state {--bk-mark:var(--bk-state)}
+.wf-block--interaction {--bk-mark:var(--bk-interaction)}
 .wf-block--internal {--bk-mark:var(--bk-internal)}
 .wf-block__head {padding:8px}
 .wf-block__grip {cursor:grab; color:var(--bk-muted); padding:4px 2px; user-select:none; touch-action:none}
 .wf-block__sentence {flex:1 1 360px; font-size:13px}
 .wf-block__lead, .wf-block__tag {color:var(--bk-mark); font-weight:700}
+.wf-block__warning {color:var(--bk-internal)}
 .wf-branch {margin:2px 5px 6px 12px; padding:5px; background:#111512; border-left:1px solid #665b40}
 .wf-branch__label {margin-bottom:4px}
+.wf-choice__head {margin-bottom:6px}
+.wf-choice__head .wf-branch__label {margin:0}
+.wf-choice__label {flex:1 1 120px}
+.wf-blocks .wf-choice__add {margin:0 0 6px 6px; max-width:calc(100% - 12px); color:var(--bk-interaction)}
+.wf-param {gap:4px}
+.wf-param :is(input,select) {text-overflow:ellipsis}
+.wf-param select {width:auto; max-width:min(100%,22em)}
+.wf-param__text {width:12em}
+.wf-param ~ .wf-block__hint {flex-basis:100%}
 /* Stop indenting deeply nested control flow before it squeezes the controls. */
 .wf-branch .wf-branch .wf-branch {margin-inline:0; padding-inline:0; border:none}
 .wf-branch .wf-branch .wf-branch .wf-block {border-left:0; border-top:1px solid var(--bk-mark)}
@@ -108,6 +130,9 @@
 .wf-picker__group-title {padding-top:6px}
 .wf-blocks .wf-picker__item {text-align:left; display:grid; grid-template-columns:minmax(0,1fr); gap:3px; border-left:3px solid var(--bk-effect); padding:9px 12px}
 .wf-blocks .wf-picker__item--logic {border-left-color:var(--bk-logic)}
+.wf-blocks .wf-picker__item--rule {border-left-color:var(--bk-rule)}
+.wf-blocks .wf-picker__item--state {border-left-color:var(--bk-state)}
+.wf-blocks .wf-picker__item--interaction {border-left-color:var(--bk-interaction)}
 .wf-blocks .wf-picker__item--internal {border-left-color:var(--bk-internal)}
 .wf-picker__item-desc {font-weight:400}
 
@@ -116,6 +141,8 @@
   .wf-blocks__titles, .wf-canvas__focus {display:none}
   .wf-blocks .wf-btn {padding:6px 9px; font-size:13px}
   .wf-blocks .wf-chip {padding:5px 8px}
+  .wf-palette__title {display:none}
+  .wf-blocks .wf-palette__tab {flex:1 0 auto; padding-inline:5px}
   .wf-hook__hat, .wf-hook__scope, .wf-block__head {padding:6px}
   .wf-hook__body {padding:0 5px 6px}
   .wf-hook__desc {padding:6px 6px 0}

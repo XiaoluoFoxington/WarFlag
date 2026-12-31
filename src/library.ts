@@ -1,3 +1,4 @@
+import { migratePack } from './legacy'
 import type { Pack, View } from './types'
 
 export interface Draft { id: string; title: string; modified: number; pack: Pack }
@@ -35,13 +36,14 @@ export async function listPacks(): Promise<Summary[]> {
 export async function loadPack(id: string): Promise<Pack> {
   const draft: Draft = await transact('readonly', tx => tx.objectStore('packs').get(id))
   if (!draft) throw new Error('草稿已不存在，请刷新规则库。')
-  return draft.pack
+  return migratePack(draft.pack)
 }
 export async function savePack(id: string, pack: Pack) {
   const meta = {id, title: pack.name.trim() || '未命名规则', modified: Date.now()}
+  const draft = {...meta, pack: migratePack(pack)}
   await transact('readwrite', tx => {
     tx.objectStore('index').put(meta)
-    return tx.objectStore('packs').put({...meta,pack})
+    return tx.objectStore('packs').put(draft)
   })
 }
 export async function deletePack(id: string) {
@@ -56,6 +58,12 @@ export async function addPack(pack: Pack) {
   return id
 }
 export const blank = (): Pack => ({version:1, name:'新规则', description:'', author:'', units:[], cards:[], countries:[]})
+
+export async function defaultPack(): Promise<Pack> {
+  // Cache only the source text; each workshop copy gets its own editable objects.
+  const {default: source} = await import('../docs/other/默认规则.pack.json?raw')
+  return migratePack(JSON.parse(source))
+}
 
 const seatKey = 'warflag.seats.v1'
 export function tickets(): Ticket[] {

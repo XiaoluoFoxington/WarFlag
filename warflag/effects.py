@@ -10,7 +10,9 @@ Public surface (see docs/CONTRACT.md, server boundaries)::
 
     validate_hooks(hooks: list) -> None        # raises ValueError (Chinese)
     emit(game, pack, event, when, *, side, unit=None, source=None,
-         chosen=None, line=None, card=None, remove, draw) -> bool
+         chosen=None, line=None, card=None, remove, draw, extend=None) -> bool
+    resume(game, pack, side, blocks, *, remove, draw, extend,
+           chosen=None, unit=None, variables=None, source=None, actor=None) -> None
     action_scope(game)                          # contextmanager, bounds one action
 
 ``emit`` returns ``True`` when a ``before`` hook cancelled the default behaviour.
@@ -20,7 +22,9 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import json
 import math
+from pathlib import Path
 
 COLS = 5
 ROWS = 8
@@ -29,7 +33,9 @@ ROWS = 8
 # Enumerations (kept in lock-step with src/types.ts)
 # --------------------------------------------------------------------------- #
 
+BLOCK_SPEC = json.loads(Path(__file__).with_name("block-spec.json").read_text(encoding="utf-8"))
 EVENT_NAMES = frozenset({
+    *BLOCK_SPEC["events"],
     "deploy", "move", "auto", "attack", "ram", "kill", "remove", "destroy",
     "capture", "defeat", "play", "turnStart", "income", "draw", "turnEnd",
 })
@@ -41,27 +47,27 @@ TARGETS = frozenset({
 })
 DEATHS = frozenset({"kill", "remove", "destroy"})
 FIELDS = frozenset({
+    *BLOCK_SPEC["fields"],
     "fee", "cards", "lost", "turn", "count", "uid", "cost", "moves", "x", "y",
     "side", "cid", "free", "zid",
 })
 CMPS = frozenset({"==", "!=", ">", "<", ">=", "<="})
 
-# op -> required keys (in addition to "op")
-_BLOCK_REQUIRED = {
-    "cancel": frozenset(),
-    "fee": frozenset({"target", "value"}),
-    "free": frozenset({"target", "value"}),
-    "hide": frozenset({"target", "value"}),
-    "draw": frozenset({"target", "value"}),
-    "give": frozenset({"target", "value"}),
-    "kill": frozenset({"target"}),
-    "remove": frozenset({"target"}),
-    "destroy": frozenset({"target"}),
-    "set": frozenset({"name", "value"}),
-    "if": frozenset({"left", "cmp", "right", "then", "else"}),
-    "repeat": frozenset({"value", "body"}),
-    "each": frozenset({"target", "body"}),
+# Required argument types. Defaults in the shared catalog are editor hints,
+# not implicit values for incomplete programs.
+_BLOCK_PARAMS = {
+    "cancel": {},
+    **{op: {"target": "target", "value": "value"}
+       for op in ("fee", "free", "hide", "draw", "give")},
+    **{op: {"target": "target"} for op in DEATHS},
+    "set": {"name": "variableName", "value": "value"},
+    "if": {"left": "value", "cmp": "cmp", "right": "value", "then": "body", "else": "body"},
+    "repeat": {"value": "value", "body": "body"},
+    "each": {"target": "target", "body": "body"},
+    **{op: {key: param[1] for key, param in spec["params"].items()}
+       for op, spec in BLOCK_SPEC["ops"].items()},
 }
+_RULE_OPS = frozenset(op for op, spec in BLOCK_SPEC["ops"].items() if spec["group"] == "规则")
 
 # Hard limits.
 MAX_DEPTH = 32            # static nesting depth of blocks
@@ -78,11 +84,12 @@ MAX_DRAW = 100            # runtime clamp on cards drawn by one draw block
 
 
 def _is_number(value) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # An integer outside the finite float range.
+        return False
 
 
 def _check_value(value, path: str) -> None:
@@ -95,9 +102,8 @@ def _check_value(value, path: str) -> None:
                 return
             raise ValueError(f"{path} 的变量名必须是非空字符串。")
         if set(value) == {"target", "field"}:
-            if value["target"] not in TARGETS:
-                raise ValueError(f"{path} 的目标 {value['target']!r} 非法。")
-            if value["field"] not in FIELDS:
+            _check_target(value["target"], path)
+            if not isinstance(value["field"], str) or value["field"] not in FIELDS:
                 raise ValueError(f"{path} 的字段 {value['field']!r} 非法。")
             return
     raise ValueError(
@@ -110,7 +116,45 @@ def _check_target(target, path: str) -> None:
         raise ValueError(f"{path} 的目标 {target!r} 非法。")
 
 
-def _check_blocks(blocks, path: str, counter: list, depth: int) -> None:
+def _check_text(value, path: str) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 120:
+        raise ValueError(f"{path} 必须是长度不超过 120 的非空字符串。")
+
+
+def _check_param(kind, value, path: str, counter: list, depth: int) -> None:
+    if kind == "value":
+        _check_value(value, path)
+    elif kind == "target":
+        _check_target(value, path)
+    elif kind in ("uid", "zid"):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{path} 必须是非负整数。")
+    elif kind == "number":
+        if not isinstance(value, int) or isinstance(value, bool) or not -9999 <= value <= 9999:
+            raise ValueError(f"{path} 必须是 -9999 至 9999 之间的整数。")
+    elif kind == "text":
+        _check_text(value, path)
+    elif kind == "variableName":  # Legacy set names have no length limit.
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{path} 必须是非空字符串。")
+    elif kind == "body":
+        _check_blocks(value, path, counter, depth + 1)
+    elif kind == "options":
+        if not isinstance(value, list) or not 1 <= len(value) <= 8:
+            raise ValueError(f"{path} 必须是含 1 至 8 个选项的数组。")
+        for index, option in enumerate(value):
+            item = f"{path}[{index}]"
+            if not isinstance(option, dict) or set(option) != {"label", "body"}:
+                raise ValueError(f"{item} 必须且只能包含 label/body 两个键。")
+            _check_text(option["label"], f"{item}.label")
+            _check_blocks(option["body"], f"{item}.body", counter, depth + 1)
+    else:
+        allowed = CMPS if kind == "cmp" else BLOCK_SPEC["enums"][kind]
+        if not isinstance(value, str) or value not in allowed:
+            raise ValueError(f"{path} 的取值 {value!r} 非法。")
+
+
+def _check_blocks(blocks, path: str, counter: list, depth: int, *, rules=False) -> None:
     if not isinstance(blocks, list):
         raise ValueError(f"{path} 必须是数组。")
     if depth > MAX_DEPTH:
@@ -119,43 +163,20 @@ def _check_blocks(blocks, path: str, counter: list, depth: int) -> None:
         counter[0] += 1
         if counter[0] > MAX_BLOCK_TOTAL:
             raise ValueError(f"效果积木总数超过上限 {MAX_BLOCK_TOTAL}。")
-        _check_block(block, f"{path}[{index}]", counter, depth)
-
-
-def _check_block(block, path: str, counter: list, depth: int) -> None:
-    if not isinstance(block, dict):
-        raise ValueError(f"{path} 必须是对象。")
-    op = block.get("op")
-    if not isinstance(op, str) or op not in _BLOCK_REQUIRED:
-        raise ValueError(f"{path} 的操作 {op!r} 非法。")
-    expected = {"op"} | set(_BLOCK_REQUIRED[op])
-    if set(block) != expected:
-        raise ValueError(f"{path} 的键集合不正确，应为 {sorted(expected)}。")
-
-    if op in DEATHS:
-        _check_target(block["target"], f"{path}.target")
-    elif op in ("fee", "free", "hide", "draw", "give"):
-        _check_target(block["target"], f"{path}.target")
-        _check_value(block["value"], f"{path}.value")
-    elif op == "set":
-        name = block["name"]
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"{path}.name 必须是非空字符串。")
-        _check_value(block["value"], f"{path}.value")
-    elif op == "if":
-        _check_value(block["left"], f"{path}.left")
-        if block["cmp"] not in CMPS:
-            raise ValueError(f"{path}.cmp 的比较符 {block['cmp']!r} 非法。")
-        _check_value(block["right"], f"{path}.right")
-        _check_blocks(block["then"], f"{path}.then", counter, depth + 1)
-        _check_blocks(block["else"], f"{path}.else", counter, depth + 1)
-    elif op == "repeat":
-        _check_value(block["value"], f"{path}.value")
-        _check_blocks(block["body"], f"{path}.body", counter, depth + 1)
-    elif op == "each":
-        _check_target(block["target"], f"{path}.target")
-        _check_blocks(block["body"], f"{path}.body", counter, depth + 1)
-    # "cancel" has no extra keys.
+        item = f"{path}[{index}]"
+        if not isinstance(block, dict):
+            raise ValueError(f"{item} 必须是对象。")
+        op = block.get("op")
+        if not isinstance(op, str) or op not in _BLOCK_PARAMS:
+            raise ValueError(f"{item} 的操作 {op!r} 非法。")
+        if (op in _RULE_OPS) != rules:
+            raise ValueError(f"{item} 常驻规则只能在 rules 事件顶层声明，且不能混用执行积木。")
+        params = _BLOCK_PARAMS[op]
+        expected = {"op", *params}
+        if set(block) != expected:
+            raise ValueError(f"{item} 的键集合不正确，应为 {sorted(expected)}。")
+        for key, kind in params.items():
+            _check_param(kind, block[key], f"{item}.{key}", counter, depth)
 
 
 def validate_hooks(hooks) -> None:
@@ -177,12 +198,14 @@ def validate_hooks(hooks) -> None:
         if not isinstance(event, str) or event not in EVENT_NAMES:
             raise ValueError(f"{path}.event 的事件 {event!r} 非法。")
         when = hook["when"]
-        if when not in WHENS:
+        if not isinstance(when, str) or when not in WHENS:
             raise ValueError(f"{path}.when 的时机 {when!r} 非法。")
+        if event == "rules" and when != "after":
+            raise ValueError(f"{path}.when 常驻规则只能使用 after。")
         scope = hook["scope"]
-        if scope not in SCOPES:
+        if not isinstance(scope, str) or scope not in SCOPES:
             raise ValueError(f"{path}.scope 的范围 {scope!r} 非法。")
-        _check_blocks(hook["blocks"], f"{path}.blocks", counter, 1)
+        _check_blocks(hook["blocks"], f"{path}.blocks", counter, 1, rules=event == "rules")
 
 
 # --------------------------------------------------------------------------- #
@@ -219,11 +242,11 @@ class _Ctx:
     __slots__ = (
         "game", "pack", "event", "when", "side", "unit", "source", "chosen",
         "line", "card", "remove", "draw", "rt", "vars", "cancelled", "each",
-        "owner",
+        "owner", "extend",
     )
 
-    def __init__(self, game, pack, event, when, side, unit, source, chosen,
-                 line, card, remove, draw, rt):
+    def __init__(self, game, pack, event, when, side, *, remove, draw, extend,
+                 unit=None, source=None, chosen=None, line=None, card=None):
         self.game = game
         self.pack = pack or {}
         self.event = event
@@ -236,7 +259,8 @@ class _Ctx:
         self.card = card
         self.remove = remove
         self.draw = draw
-        self.rt = rt
+        self.extend = extend
+        self.rt = _RUNTIME.get() or _Runtime(game, pack)
         self.vars = {}
         self.cancelled = False
         self.each = None
@@ -459,6 +483,10 @@ def _value(ctx, value):
             return int(ctx.card.get("zid", 0) or 0) if ctx.card else 0
         if field == "count":
             return len(_targets(ctx, target))
+        if field in BLOCK_SPEC["fields"]:
+            if ctx.extend is None:
+                return 0
+            return ctx.extend(ctx, {"op": "readField", "field": field, "target": target})
         return sum(_field(ctx, ref, field) for ref in _targets(ctx, target))
     return 0
 
@@ -531,6 +559,9 @@ def _run_blocks(blocks, ctx) -> None:
             ctx.each = previous
         elif op in DEATHS:
             _run_death(ctx, block)
+        elif op in BLOCK_SPEC["ops"]:
+            if ctx.extend is not None and op not in _RULE_OPS:
+                ctx.extend(ctx, block)
         else:
             _run_simple(ctx, block)
 
@@ -669,26 +700,27 @@ def _country_owners(scope: str, cid, ctx):
 
 
 def _select_hooks(ctx):
-    """Return list of (hook, owner_side); owner is the matched listener's side."""
+    """Return (blocks, owner_side) pairs in listener order."""
     selected = []
-    for definition in ctx.pack.get("units") or []:
+    units = () if ctx.event == "discard" else ctx.pack.get("units") or ()
+    for definition in units:
         uid = definition.get("uid")
         for hook in definition.get("hooks") or []:
             if hook.get("event") != ctx.event or hook.get("when") != ctx.when:
                 continue
             for owner in _unit_owners(hook.get("scope"), uid, ctx):
-                selected.append((hook, owner))
+                selected.append((hook["blocks"], owner))
     for definition in ctx.pack.get("countries") or []:
         cid = definition.get("cid")
         for hook in definition.get("hooks") or []:
             if hook.get("event") != ctx.event or hook.get("when") != ctx.when:
                 continue
             for owner in _country_owners(hook.get("scope"), cid, ctx):
-                selected.append((hook, owner))
-    if ctx.event == "play" and ctx.card is not None:
+                selected.append((hook["blocks"], owner))
+    if ctx.event in ("play", "discard") and ctx.card is not None:
         for hook in ctx.card.get("hooks") or []:
             if hook.get("event") == ctx.event and hook.get("when") == ctx.when:
-                selected.append((hook, ctx.side))
+                selected.append((hook["blocks"], ctx.side))
     return selected
 
 
@@ -698,11 +730,12 @@ def _select_hooks(ctx):
 
 
 def emit(game, pack, event: str, when: str, *, side, unit=None, source=None,
-         chosen=None, line=None, card=None, remove, draw) -> bool:
+         chosen=None, line=None, card=None, remove, draw, extend=None) -> bool:
     """Emit one lifecycle event and run every matching hook.
 
     Returns ``True`` only when a ``before`` hook cancelled the default behaviour.
     ``remove(piece, death, source=None)`` and ``draw(side)`` are engine closures.
+    ``extend(ctx, block)`` handles engine-specific operations and field reads.
     """
     if not isinstance(event, str) or event not in EVENT_NAMES:
         _log(game, f"效果：未知事件 {event!r}，已忽略。")
@@ -710,52 +743,64 @@ def emit(game, pack, event: str, when: str, *, side, unit=None, source=None,
     if when not in WHENS:
         _log(game, f"效果：未知时机 {when!r}，已忽略。")
         return False
-    if side not in (0, 1) or isinstance(side, bool):
-        _log(game, f"效果：事件方 {side!r} 非法，已忽略。")
+    if event == "rules":  # Static declarations are read by the engine, never fired.
         return False
+    ctx = _Ctx(game, pack, event, when, side, unit=unit, source=source,
+               chosen=chosen, line=line, card=card, remove=remove, draw=draw, extend=extend)
+    return _dispatch(ctx)
 
-    runtime = _RUNTIME.get()
-    token = None
-    if runtime is None:
-        runtime = _Runtime(game, pack)
-        token = _RUNTIME.set(runtime)
-    else:
-        runtime.game = game
-        runtime.pack = pack or {}
 
+def resume(game, pack, side, blocks, *, remove, draw, extend, chosen=None,
+           unit=None, variables=None, source=None, actor=None) -> None:
+    """Run one previously validated delay/choice body in the current action."""
+    ctx = _Ctx(game, pack, "resume", "after", side, unit=unit, source=source, chosen=chosen,
+               remove=remove, draw=draw, extend=extend)
+    if actor is not None:
+        ctx.side = actor
+    if variables is not None:
+        ctx.vars.update(variables)
+    _dispatch(ctx, blocks)
+
+
+def _dispatch(ctx, blocks=None) -> bool:
+    """Charge resumed bodies and emitted hooks against the same action budget."""
+    game, runtime = ctx.game, ctx.rt
+    for side in (ctx.side, ctx.owner):
+        if not isinstance(side, int) or isinstance(side, bool) or side not in (0, 1):
+            _log(game, f"效果：事件方 {side!r} 非法，已忽略。")
+            return False
+    if runtime.stopped:
+        return False
+    if runtime.depth >= MAX_EMIT_DEPTH:
+        _log(game, f"效果：事件 {ctx.event} 的嵌套超过 {MAX_EMIT_DEPTH} 层，已忽略。")
+        return False
+    runtime.game = game
+    runtime.pack = ctx.pack
+    token = _RUNTIME.set(runtime)
+    runtime.depth += 1
     try:
-        if runtime.stopped:
-            return False
-        if runtime.depth >= MAX_EMIT_DEPTH:
-            _log(game, f"效果：事件 {event} 的嵌套超过 {MAX_EMIT_DEPTH} 层，已忽略。")
-            return False
-        runtime.depth += 1
-        try:
-            ctx = _Ctx(game, pack, event, when, side, unit, source, chosen,
-                       line, card, remove, draw, runtime)
-            for hook, owner in _select_hooks(ctx):
-                if runtime.stopped:
-                    break
-                if runtime.fires >= MAX_HOOK_FIRES:
-                    _log(game, f"效果：单次行动触发的钩子超过 {MAX_HOOK_FIRES} 次，已停止剩余效果。")
-                    runtime.stopped = True
-                    break
-                runtime.fires += 1
-                ctx.owner = owner
-                try:
-                    _run_blocks(hook["blocks"], ctx)
-                except _BudgetError:
-                    _log(game, f"效果：单次行动执行的效果步数超过 {MAX_STEPS}，已停止剩余效果。")
-                    runtime.stopped = True
-                    break
-                if when == "before" and ctx.cancelled:
-                    break
-            return bool(when == "before" and ctx.cancelled)
-        finally:
-            runtime.depth -= 1
+        listeners = _select_hooks(ctx) if blocks is None else [(blocks, ctx.owner)]
+        for body, owner in listeners:
+            if runtime.stopped:
+                break
+            if runtime.fires >= MAX_HOOK_FIRES:
+                _log(game, f"效果：单次行动触发的钩子超过 {MAX_HOOK_FIRES} 次，已停止剩余效果。")
+                runtime.stopped = True
+                break
+            runtime.fires += 1
+            ctx.owner = owner
+            try:
+                _run_blocks(body, ctx)
+            except _BudgetError:
+                _log(game, f"效果：单次行动执行的效果步数超过 {MAX_STEPS}，已停止剩余效果。")
+                runtime.stopped = True
+                break
+            if ctx.when == "before" and ctx.cancelled:
+                break
+        return bool(ctx.when == "before" and ctx.cancelled)
     finally:
-        if token is not None:
-            _RUNTIME.reset(token)
+        runtime.depth -= 1
+        _RUNTIME.reset(token)
 
 
 # --------------------------------------------------------------------------- #
@@ -763,6 +808,7 @@ def emit(game, pack, event: str, when: str, *, side, unit=None, source=None,
 # --------------------------------------------------------------------------- #
 
 EVENT_HELP = {
+    **BLOCK_SPEC["events"],
     "deploy": "部署：单位放入战线（before 主体为尚未入场的候选单位）。",
     "move": "移动：单位位置发生变化。",
     "auto": "自动攻击：进入敌方攻击范围时被消灭。",
@@ -806,6 +852,7 @@ TARGET_HELP = {
 }
 
 FIELD_HELP = {
+    **BLOCK_SPEC["fields"],
     "fee": "玩家费用。",
     "cards": "玩家手牌张数。",
     "lost": "玩家已战败战线数。",
@@ -823,6 +870,7 @@ FIELD_HELP = {
 }
 
 OP_HELP = {
+    **{op: spec["desc"] for op, spec in BLOCK_SPEC["ops"].items()},
     "cancel": "阻止默认行为（仅 before 有效）。",
     "fee": "目标玩家获得/失去费用。",
     "free": "目标玩家免费部署次数增减。",
@@ -849,14 +897,16 @@ LIMITS_HELP = (
     f"超出预算会中止剩余效果并写入日志，不会抛出异常。"
 )
 
-HOOK_HELP = "钩子由 event（事件）、when（before/after）、scope（作用范围）与 blocks（积木列表）组成；单位按 scope 触发，卡牌只监听自身 play，国家始终监听事件。"
+HOOK_HELP = "钩子由 event（事件）、when（before/after）、scope（作用范围）与 blocks（积木列表）组成；单位按 scope 触发，卡牌只监听自身 play 和 discard，主动弃置也触发国家监听。rules 仅用于 after 顶层声明常驻规则。"
 
 __all__ = [
+    "BLOCK_SPEC",
     "EVENT_NAMES",
     "TARGETS",
     "FIELDS",
     "validate_hooks",
     "emit",
+    "resume",
     "action_scope",
     "EVENT_HELP",
     "SCOPE_HELP",

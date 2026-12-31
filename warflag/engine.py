@@ -20,14 +20,14 @@ from __future__ import annotations
 import random
 from functools import lru_cache
 
-from . import board
+from . import board, powers
 from .effects import action_scope, emit
 from .rules import parse_matrix
 
 __all__ = ["new_game", "apply_action", "view_game"]
 
 DEATHS = ("kill", "remove", "destroy")
-_ACTION_TYPES = {"deploy", "move", "attack", "play", "counter", "pass", "end", "resign"}
+_ACTION_TYPES = {"deploy", "move", "attack", "play", "counter", "pass", "end", "resign", "decide", "skill", "discard"}
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +60,8 @@ def _unit_name(pack, piece):
 
 
 def _lines(pack, game, side):
+    if powers.frozen(game, game['players'][side]):
+        return ['land'] * board.W
     c = _country(pack, game["players"][side].get("cid"))
     return board.norm_lines(c.get("lines") if c else None)
 
@@ -197,7 +199,7 @@ class _Ctx:
     def log(self, msg):
         self.game["logs"].append(f"[{self.game['turn']}] {msg}")
 
-    def play(self, side, card, target=None):
+    def play(self, side, card, target=None, cost=None):
         # A discard can be recycled in this very action. Broadcast only confirmed
         # plays (never draws), with a cursor so polling won't replay animations.
         plays = self.game.setdefault('plays', [])
@@ -208,7 +210,8 @@ class _Ctx:
         kind = '反制牌' if card['counter'] else '战术牌'
         chosen = _byid(self.game, target) if target is not None else None
         aim = f" → {_unit_name(self.pack, chosen)} {_position_name(chosen['pos'])}" if chosen else ''
-        self.log(f"{player['name']} 打出{kind} {card['name']}{aim}（{card['cost']} 费，余 {player['fee']}）")
+        price = card['cost'] if cost is None else cost
+        self.log(f"{player['name']} 打出{kind} {card['name']}{aim}（{price} 费，余 {player['fee']}）")
 
     def draw(self, side):
         if side not in (0, 1):
@@ -225,9 +228,12 @@ class _Ctx:
     def remove(self, piece, death, source=None):
         return _remove_piece(self, piece, death, source)
 
+    def extend(self, ctx, block):
+        return powers.execute(self, ctx, block)
+
 
 def _emit(cb, event, when, **kw):
-    return bool(emit(cb.game, cb.pack, event, when, remove=cb.remove, draw=cb.draw, **kw))
+    return bool(emit(cb.game, cb.pack, event, when, remove=cb.remove, draw=cb.draw, extend=cb.extend, **kw))
 
 
 def _remove_piece(cb, piece, death, source=None):
@@ -237,6 +243,8 @@ def _remove_piece(cb, piece, death, source=None):
         return False
     if _emit(cb, d, "before", side=piece["side"], unit=piece, source=source):
         # A replacement can cancel a kill but remove the subject anyway.
+        return not _alive(game, piece)
+    if _emit(cb, 'loss', 'before', side=piece['side'], unit=piece, source=source):
         return not _alive(game, piece)
     # a removed carrier takes its cargo with it (cargo is never orphaned)
     for cargo in [c for c in list(game["pieces"]) if c.get("carrier") == piece.get("id")]:
@@ -249,7 +257,12 @@ def _remove_piece(cb, piece, death, source=None):
     game["pieces"].remove(piece)
     word = {"kill": "被击杀", "remove": "被消灭", "destroy": "被毁灭"}[d]
     cb.log(f"{game['players'][piece['side']]['name']} 的{_unit_name(cb.pack, piece)} {_position_name(piece['pos'])} {word}")
+    if 'choices' in game:
+        game['players'][piece['side']]['dead'] += 1
+        if d == 'kill' and source and source['side'] != piece['side']:
+            game['players'][source['side']]['kills'] += 1
     _emit(cb, d, "after", side=piece["side"], unit=piece, source=source)
+    _emit(cb, 'loss', 'after', side=piece['side'], unit=piece, source=source)
     return True
 
 
@@ -301,7 +314,8 @@ def _draw_one(game, pack, side):
             if attempt:
                 if not game['discard']:
                     break
-                game['deck'], game['discard'] = game['discard'], []
+                game['deck'] = [z for z in game['discard'] if _card(pack, z)['copies']]
+                game['discard'] = []
                 random.shuffle(game['deck'])
             while game['deck']:
                 zid = game['deck'].pop()
@@ -326,16 +340,23 @@ def _begin_turn(game, pack, cb, side):
         if pc["side"] == side:
             pc["moved"] = 0
             pc["attacked"] = False
+            pc.pop('strikes', None)
     player = game['players'][side]
+    powers.begin(cb, side)
     cb.log(f"第 {game['turn']} 回合开始 · {player['name']} 指挥")
     _emit(cb, "turnStart", "before", side=side)
+    previous = player['fee']
     if not _emit(cb, "income", "before", side=side):
-        game["players"][side]["fee"] += 8
-        cb.log(f"{player['name']} 获得 8 费用 · 现有 {player['fee']}")
+        income = max(0, 8 + player.get('income', 0))
+        player['fee'] += income
+        cb.log(f"{player['name']} 获得 {income} 费用 · 现有 {player['fee']}")
     _emit(cb, "income", "after", side=side)
+    if 'choices' in game:
+        player['lastIncome'] = player['fee'] - previous
     cb.draw(side)
     _emit(cb, "turnStart", "after", side=side)
-    _check_win(game, pack, cb)
+    if not game.get('choices'):
+        _check_win(game, pack, cb)
 
 
 def _check_win(game, pack, cb):
@@ -406,6 +427,7 @@ def new_game(pack, players, opener=None):
         "nextId": 1,
         "opener": opener,
     }
+    powers.init(game, pack)
     _build_deck(game, pack)
     for p in ps:
         country = _country(pack, p["cid"])
@@ -439,7 +461,7 @@ def view_game(game, pack, side):
         pending = {"side": game["pending"]["side"], "zid": game["pending"]["zid"]}
         if game["pending"].get("target") is not None:
             pending["target"] = game["pending"]["target"]
-    return {
+    result = {
         "players": players,
         "pieces": [dict(pc) for pc in game["pieces"]],
         "turn": game["turn"],
@@ -452,9 +474,22 @@ def view_game(game, pack, side):
         "logs": game["logs"][-300:],
         "opener": game.get('opener', (game['active'] + game['turn'] - 1) % 2),
         "plays": [dict(play) for play in game.get('plays', [])],
+        "lastMove": dict(game['lastMove']) if 'lastMove' in game else None,
         "legal": _legal_actions(game, pack, side),
         "pending": pending,
     }
+    if 'choices' in game:
+        for s, player in enumerate(players):
+            player.update(lines=list(_lines(pack, game, s)), status=powers.status(pack, game['players'][s]))
+        for piece in result['pieces']:
+            piece.update(moveLimit=powers.move_limit(game, piece, _unit(pack, piece['uid'])),
+                         resting=piece.get('restTurn') == game['turn'])
+        p = game['players'][side]
+        result['prices'] = {str(z): powers.card_cost(game, p, _card(pack, z)) for z in set(p['hand'])}
+        if game['choices'] and game['phase'] == 'command':
+            q = game['choices'][0]
+            result['decision'] = dict(side=q['side'], title=q['title'], options=list(q['labels']) if q['side'] == side else [])
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -481,19 +516,21 @@ def _push_plan(game, pack, side, x):
         if not board.on_grid(newpos):
             return None
         u = _unit(pack, p["uid"])
-        if u and not _allowed_terrain(u, _terrain_at(pack, game, newpos)):
+        if powers.protected(game, side, newpos) or (u and not _allowed_terrain(u, _terrain_at(pack, game, newpos))):
             return None
         plan[p["id"]] = newpos
     return plan
 
 
-def _deploy_options(game, pack, side, uid):
+def _deploy_options(game, pack, side, uid, special=False):
     unit = _unit(pack, uid)
     if not unit:
         return []
     p = game["players"][side]
-    base_cost = 0 if p["free"] > 0 else int(unit.get("cost", 0) or 0)
-    if p["free"] <= 0 and p["fee"] < base_cost:
+    if unit.get('country') not in (None, p['cid']) or (not special and not powers.eligible(p, unit)):
+        return []
+    base_cost = 0 if special else powers.deploy_price(p, unit)[0]
+    if p['fee'] < base_cost:
         return []
     opts = []
     lines = _lines(pack, game, side)
@@ -531,7 +568,7 @@ def _enemy_entry(game, pack, unit, victim, cost):
         return None
     if unit.get("mode") != "bomber":
         vu = _unit(pack, victim["uid"])
-        if not vu or vu.get("branch") != "land":
+        if not vu or (vu.get('branch') != 'land' and not (vu['branch'] == 'sea' and powers.rule(unit, 'ramSea'))):
             return None  # a ground unit can only ram land units
     return {"cost": cost, "kind": "ram", "victim": victim}
 
@@ -540,7 +577,8 @@ def _bomber_plan(game, pack, side, pc, unit, target):
     if not board.on_grid(target):
         return None
     t = _top(game, target)
-    if t is None or t["side"] == side or not _attackable(unit, t):
+    if not powers.rule(unit, 'blast') and (t is None or t['side'] == side or not _attackable(unit, t)
+                                          or t.get('hiddenUntil', 0) >= game['turn']):
         return None
     cost = int(_rotate(_move_dict(unit), side).get(None, unit.get("cost", 0) or 0))
     return {"cost": cost, "kind": "bomber", "victim": t, "return": pc["pos"], "landing": target}
@@ -551,6 +589,8 @@ def _dest_plan(game, pack, side, pc, unit, target):
         return None
     if unit.get("mode") == "bomber":
         return _bomber_plan(game, pack, side, pc, unit, target)
+    if powers.protected(game, side, target):
+        return None
     origin = pc["pos"]
     is_cargo = pc.get("carrier") is not None
     at_air = board.is_airfield(origin)
@@ -597,7 +637,7 @@ def _dest_plan(game, pack, side, pc, unit, target):
         return None
     cost = int(md[(dx, dy)])
     for cx, cy in (_path_cells(ox, oy, dx, dy) or [])[:-1]:
-        if not _passable(pack, game, unit, board.pos_of(cx, cy)):
+        if powers.protected(game, side, board.pos_of(cx, cy)) or not _passable(pack, game, unit, board.pos_of(cx, cy)):
             return None
     if not _allowed_terrain(unit, _terrain_at(pack, game, target)):
         return None
@@ -615,9 +655,7 @@ def _dest_plan(game, pack, side, pc, unit, target):
 
 def _move_options(game, pack, side, pc, unit):
     opts = []
-    if unit.get("mode") == "tower" or pc.get("attacked"):
-        return opts
-    if pc["moved"] >= int(unit.get("moves", 0) or 0):
+    if unit.get('mode') == 'tower' or pc['moved'] >= powers.move_limit(game, pc, unit):
         return opts
     md = _rotate(_move_dict(unit), side)
     cands = []
@@ -640,8 +678,10 @@ def _move_options(game, pack, side, pc, unit):
             continue
         seen.add(t)
         plan = _dest_plan(game, pack, side, pc, unit, t)
-        if plan and fee >= plan["cost"]:
-            opts.append({"pos": t, "cost": plan["cost"]})
+        if plan:
+            cost = powers.move_cost(game['players'][side], pc, plan['cost'])
+            if fee >= cost:
+                opts.append({'pos': t, 'cost': cost})
     return opts
 
 
@@ -661,6 +701,10 @@ def _terrain_align_ok(game, pack, unit, pcpos, tpos):
 
 
 def _attack_relation(game, pack, unit, pc, target):
+    if board.is_tower(target['pos']) and powers.rule(unit, 'attackTower'):
+        return (_attackable(unit, target) and board.zone_side(pc['pos']) == target['side']
+                and board.x_of(pc['pos']) == board.tower_column(target['pos'])
+                and board.y_of(pc['pos']) != board.back_y(target['side']))
     if not board.on_grid(pc["pos"]) or not board.on_grid(target["pos"]):
         return False
     if target.get("carrier") is not None or not _attackable(unit, target):
@@ -682,7 +726,7 @@ def _attack_relation(game, pack, unit, pc, target):
 
 def _attack_options(game, pack, side, pc, unit):
     opts = []
-    if pc.get("attacked") or pc["moved"] > 0 or pc.get("carrier") is not None:
+    if not powers.may_attack(game, pc, unit) or pc.get('carrier') is not None:
         return opts
     for e in game["pieces"]:
         if e["side"] != side and _attack_relation(game, pack, unit, pc, e):
@@ -711,13 +755,18 @@ def _legal_actions(game, pack, side):
     if phase in (None, "lobby", "finished"):
         return acts
     acts.append({"type": "resign", "cost": 0})
+    if game.get('choices') and phase == 'command':
+        choice = game['choices'][0]
+        if choice['side'] == side:
+            acts.extend(dict(type='decide', index=i, cost=0) for i in range(len(choice['values'])))
+        return acts
     if phase == "reaction":
         pend = game.get("pending")
         if pend and pend.get("side") == side:
             p = game["players"][side]
             for zid in sorted(set(p["hand"])):
                 card = _card(pack, zid)
-                if card and card.get("counter") and p["fee"] >= int(card.get("cost", 0) or 0):
+                if card and card.get('counter') and powers.ceiling(game, pack, p) >= card['cost']:
                     acts.append({"type": "counter", "zid": zid, "cost": int(card.get("cost", 0) or 0)})
             acts.append({"type": "pass", "cost": 0})
         return acts
@@ -740,18 +789,25 @@ def _legal_actions(game, pack, side):
             acts.append({"type": "move", "id": pc["id"], "pos": m["pos"], "cost": m["cost"]})
         for a in _attack_options(game, pack, side, pc, u):
             acts.append({"type": "attack", "id": pc["id"], "target": a["id"], "cost": 0})
+        if powers.can_step(game, pack, p, pc):
+            acts.append(dict(type='skill', id=pc['id'], cost=0))
+    cap = powers.ceiling(game, pack, p)
     for zid in set(p["hand"]):
         card = _card(pack, zid)
         if not card or card.get("counter"):
             continue
-        c = int(card.get("cost", 0) or 0)
-        if p["fee"] < c:
+        if powers.rule(card, 'discard'):
+            acts.append(dict(type='discard', zid=zid, cost=0))
+        c = powers.card_cost(game, p, card)
+        if cap < c:
             continue
         if card.get("target", "none") == "none":
-            acts.append({"type": "play", "zid": zid, "cost": c})
+            if powers.playable(game, pack, side, card):
+                acts.append({"type": "play", "zid": zid, "cost": c})
         else:
             for t in _card_targets(game, side, card):
-                acts.append({"type": "play", "zid": zid, "target": t["id"], "cost": c})
+                if powers.playable(game, pack, side, card, t):
+                    acts.append({"type": "play", "zid": zid, "target": t["id"], "cost": c})
     acts.append({"type": "end", "cost": 0})
     return acts
 
@@ -766,12 +822,14 @@ def _tower_intercept(cb, pc, landing):
     if not unit or unit.get("branch") != "air" or not board.on_grid(landing):
         return False
     zone = board.zone_side(landing)
-    if zone is None or zone == pc["side"]:
+    if zone == pc['side']:
         return False
     x = board.x_of(landing)
     for t in list(game["pieces"]):
         tu = _unit(pack, t["uid"])
-        if t["side"] == zone and t.get("carrier") is None and tu and tu.get("mode") == "tower":
+        depth = abs(board.y_of(landing) - board.back_y(t['side']))
+        forward_flak = tu and board.is_front(landing) and depth <= 1 + powers.rule(tu, 'flak')
+        if t['side'] != pc['side'] and (t['side'] == zone or forward_flak) and tu and tu.get('mode') == 'tower':
             if board.tower_column(t["pos"]) == x and _remove_piece(cb, pc, "destroy", source=t):
                 cb.log(f"{_position_name(t['pos'])} 拦截 {_unit_name(pack, pc)} · {_position_name(landing)}")
                 return True
@@ -790,6 +848,10 @@ def _auto_fire(cb, mover, landing):
         if e["side"] == mover["side"] or e.get("carrier") is not None or not board.on_grid(e["pos"]):
             continue
         ex, ey = board.xy_of(e["pos"])
+        owner = game['players'][mover['side']]
+        if (owner.get('lastLine') == ex and ex not in owner['lost']
+                and ey == board.back_y(mover['side']) + 2 * board.forward(mover['side'])):
+            continue
         if ex != x:
             continue
         if mover["side"] == 0 and not ey < y:
@@ -825,13 +887,15 @@ def _try_capture(cb, pc):
         return
     defender["lost"].append(x)
     cb.log(f"{game['players'][pc['side']]['name']} 攻陷 {chr(65+x)} 战线 · {defender['name']} 已失守 {len(defender['lost'])}/4")
+    if 'choices' in game:
+        game['players'][pc['side']]['lastCapture'] = powers.turn_round(game)
     _emit(cb, "capture", "after", side=enemy, unit=pc)
 
 
 # ---------------------------------------------------------------------------
 # action handlers
 # ---------------------------------------------------------------------------
-def _apply_deploy(cb, side, action):
+def _apply_deploy(cb, side, action, special=False):
     game, pack = cb.game, cb.pack
     uid = _req_int(action.get("uid"), "单位编号")
     unit = _unit(pack, uid)
@@ -841,7 +905,10 @@ def _apply_deploy(cb, side, action):
     carrier = action.get("carrier")
     if carrier is not None:
         carrier = _req_int(carrier, "载具编号")
-    opts = _deploy_options(game, pack, side, uid)
+    if special == 'front':
+        opts = [dict(pos=pos, carrier=None, cost=0)] if not _occupied(game, pos) else []
+    else:
+        opts = _deploy_options(game, pack, side, uid, special)
     match = [o for o in opts if o["pos"] == pos and o.get("carrier") == carrier]
     if not match:
         raise ValueError("不合法的部署")
@@ -850,7 +917,7 @@ def _apply_deploy(cb, side, action):
     if opt["cost"] > 0 and p["fee"] < opt["cost"]:
         raise ValueError("费用不足")
     plan = None
-    if carrier is None and unit.get("branch") != "air" and unit.get("mode") != "tower":
+    if special != 'front' and carrier is None and unit.get("branch") != "air" and unit.get("mode") != "tower":
         plan = _push_plan(game, pack, side, board.x_of(pos))
         if plan is None:
             raise ValueError("不合法的部署")
@@ -866,7 +933,8 @@ def _apply_deploy(cb, side, action):
     }
     if _emit(cb, "deploy", "before", side=side, unit=cand):
         return
-    if not p['free'] and p['fee'] < unit['cost']:
+    price, charge = (0, 'special') if special else powers.deploy_price(p, unit)
+    if p['fee'] < price:
         cb.log('部署前效果改变了可用费用，部署取消')
         return
     if carrier is not None and _byid(game, carrier) is None:
@@ -880,12 +948,8 @@ def _apply_deploy(cb, side, action):
                 for c in game["pieces"]:
                     if c.get("carrier") == mover["id"]:
                         c["pos"] = newpos
-    if p["free"] > 0:
-        p["free"] -= 1
-        payment = f"免费，剩 {p['free']} 次"
-    else:
-        p["fee"] -= unit['cost']
-        payment = f"{unit['cost']} 费，余 {p['fee']}"
+    powers.deployed(cb, p, unit, cand, charge, price)
+    payment = f"{price} 费，余 {p['fee']}" if price else '免费'
     game["nextId"] = cand["id"] + 1
     game["pieces"].append(cand)
     where = "（运输舰内）" if carrier is not None else ""
@@ -893,7 +957,7 @@ def _apply_deploy(cb, side, action):
     _emit(cb, "deploy", "after", side=side, unit=cand)
 
 
-def _apply_move(cb, side, action):
+def _apply_move(cb, side, action, special=None):
     game, pack = cb.game, cb.pack
     pc = _byid(game, _req_int(action.get("id"), '单位编号'))
     if not pc or pc["side"] != side:
@@ -903,16 +967,14 @@ def _apply_move(cb, side, action):
         raise ValueError("单位不存在")
     if unit.get("mode") == "tower":
         raise ValueError("防空塔不可移动")
-    if pc.get("attacked"):
-        raise ValueError("该单位本回合已攻击")
-    if pc["moved"] >= int(unit.get("moves", 0) or 0):
+    if not special and pc['moved'] >= powers.move_limit(game, pc, unit):
         raise ValueError("该单位本回合移动次数已用尽")
     target = _req_int(action.get("pos"), "位置")
-    plan = _dest_plan(game, pack, side, pc, unit, target)
+    plan = {'kind': 'move'} if special == 'drop' else _dest_plan(game, pack, side, pc, unit, target)
     if not plan:
         raise ValueError("不合法的移动")
     p = game["players"][side]
-    cost = plan["cost"]
+    cost = 0 if special else powers.move_cost(p, pc, plan['cost'])
     if p["fee"] < cost:
         raise ValueError("费用不足")
     kind = plan["kind"]
@@ -924,9 +986,14 @@ def _apply_move(cb, side, action):
         return
     origin = pc['pos']
     p['fee'] -= cost
-    pc['moved'] += 1
+    if not special:
+        pc['moved'] += 1
     pc['carrier'] = plan['carrier']['id'] if kind == 'load' else None
     pc['pos'] = target
+    powers.moved(cb, p, pc, cost, special)
+    # The final position alone loses the destination of a sortie or intercepted move.
+    game['lastMove'] = dict(seq=game.get('lastMove', {}).get('seq', 0) + 1,
+                            id=pc['id'], pos=target)
     verb = {'load': '登舰', 'disembark': '离舰', 'ram': '突击', 'bomber': '轰炸'}.get(kind, '移动')
     cb.log(f"{p['name']} 的{unit['name']} {verb} · {_position_name(origin)} → {_position_name(target)}（{cost} 费，余 {p['fee']}）")
     if kind != 'load':
@@ -934,7 +1001,14 @@ def _apply_move(cb, side, action):
         if not _tower_intercept(cb, pc, target) and _alive(game, pc):
             _auto_fire(cb, pc, target)
         victim = plan.get('victim')
-        if victim and _alive(game, pc) and _alive(game, victim):
+        radius = min(7, powers.rule(unit, 'blast'))
+        if kind == 'bomber' and radius and _alive(game, pc):
+            if not _emit(cb, 'ram', 'before', side=side, unit=pc, source=victim) and _alive(game, pc):
+                for other in list(game['pieces']):
+                    if other is not pc and powers.distance(target, other['pos']) <= radius:
+                        _remove_piece(cb, other, 'destroy', source=pc)
+                _emit(cb, 'ram', 'after', side=side, unit=pc, source=victim)
+        elif victim and _alive(game, pc) and _alive(game, victim):
             if not _emit(cb, 'ram', 'before', side=side, unit=pc, source=victim) and _alive(game, pc):
                 _remove_piece(cb, victim, unit['damage'], source=pc)
                 _emit(cb, 'ram', 'after', side=side, unit=pc, source=victim)
@@ -971,7 +1045,7 @@ def _apply_attack(cb, side, action):
     unit = _unit(pack, pc["uid"])
     if not unit:
         raise ValueError("单位不存在")
-    if pc.get("attacked") or pc["moved"] > 0:
+    if not powers.may_attack(game, pc, unit):
         raise ValueError("该单位本回合无法再次攻击")
     target = _byid(game, _req_int(action.get("target"), "目标"))
     if not target or target["side"] == side or target.get("carrier") is not None:
@@ -982,6 +1056,8 @@ def _apply_attack(cb, side, action):
         return
     cb.log(f"{game['players'][side]['name']} 的{unit['name']} {_position_name(pc['pos'])} 攻击 {_unit_name(pack, target)} {_position_name(target['pos'])}")
     _remove_piece(cb, target, unit.get("damage", "kill"), source=pc)
+    if powers.blitz(game['players'][side], unit):
+        pc['strikes'] = pc.get('strikes', 0) + 1
     pc["attacked"] = True
     _emit(cb, "attack", "after", side=side, unit=pc, source=target)
 
@@ -990,7 +1066,7 @@ def _has_counter(game, pack, side):
     p = game["players"][side]
     for zid in set(p["hand"]):
         card = _card(pack, zid)
-        if card and card.get("counter") and p["fee"] >= int(card.get("cost", 0) or 0):
+        if card and card.get('counter') and powers.ceiling(game, pack, p) >= card['cost']:
             return True
     return False
 
@@ -1008,7 +1084,7 @@ def _resolve_play(cb, side, zid, target):
     _emit(cb, "play", "after", side=side, card=card, chosen=chosen)
 
 
-def _apply_play(cb, side, action):
+def _apply_play(cb, side, action, offered=False):
     game, pack = cb.game, cb.pack
     zid = _req_int(action.get("zid"), "战术牌编号")
     card = _card(pack, zid)
@@ -1019,8 +1095,8 @@ def _apply_play(cb, side, action):
         raise ValueError("手中没有这张战术牌")
     if card.get("counter"):
         raise ValueError("反制牌只能在响应时打出")
-    cost = int(card.get("cost", 0) or 0)
-    if p["fee"] < cost:
+    cost = powers.card_cost(game, p, card)
+    if powers.ceiling(game, pack, p) < cost:
         raise ValueError("费用不足")
     target = action.get("target")
     tgt = card.get("target", "none")
@@ -1032,15 +1108,21 @@ def _apply_play(cb, side, action):
             raise ValueError("该战术牌需要选择目标")
         if not _valid_card_target(card, _byid(game, _req_int(target, "目标")), side):
             raise ValueError("不合法的战术牌目标")
+    if not powers.playable(game, pack, side, card, _byid(game, target), offered):
+        raise ValueError('不符合战术牌发动条件')
     p["fee"] -= cost
+    cb.paid = cost
+    if 'choices' in game:
+        p['uses'][str(zid)] = p['uses'].get(str(zid), 0) + 1
     p["hand"].remove(zid)
-    game["discard"].append(zid)
-    cb.play(side, card, target)
-    if card.get("country") is None and not card.get("counter") and _has_counter(game, pack, 1 - side):
+    if card['copies']:
+        game["discard"].append(zid)
+    cb.play(side, card, target, cost)
+    if not offered and card.get("country") is None and not card.get("counter") and _has_counter(game, pack, 1 - side):
         game["pending"] = {"side": 1 - side, "zid": zid}
         if target is not None:
             game["pending"]["target"] = target
-        game["pendingPlay"] = {"side": side, "zid": zid, "target": target}
+        game["pendingPlay"] = {"side": side, "zid": zid, "target": target, "cost": cost}
         game["phase"] = "reaction"
         return
     _resolve_play(cb, side, zid, target)
@@ -1057,6 +1139,7 @@ def _apply_pass(cb, side):
     game["phase"] = "command"
     cb.log(f"{game['players'][side]['name']} 放弃反制")
     if pp:
+        cb.paid = pp.get('cost', _card(cb.pack, pp['zid'])['cost'])
         _resolve_play(cb, pp["side"], pp["zid"], pp.get("target"))
 
 
@@ -1073,7 +1156,7 @@ def _apply_counter(cb, side, action):
     if zid not in p["hand"]:
         raise ValueError("手中没有这张反制牌")
     cost = int(card.get("cost", 0) or 0)
-    if p["fee"] < cost:
+    if powers.ceiling(game, pack, p) < cost:
         raise ValueError("费用不足")
     p["fee"] -= cost
     p["hand"].remove(zid)
@@ -1092,6 +1175,19 @@ def _apply_end(cb, side):
     game = cb.game
     _emit(cb, "turnEnd", "before", side=side)
     _emit(cb, "turnEnd", "after", side=side)
+    powers.end(cb, side)
+    if game.get('choices'):
+        game['ending'] = True
+        return
+    _finish_turn(cb, side)
+
+
+def _finish_turn(cb, side):
+    game = cb.game
+    if 'choices' in game:
+        _check_win(game, cb.pack, cb)
+        if game['winner'] is not None:
+            return
     cb.log(f"{game['players'][side]['name']} 结束回合 · 余 {game['players'][side]['fee']} 费")
     game["turn"] += 1
     _begin_turn(game, cb.pack, cb, 1 - side)
@@ -1121,7 +1217,14 @@ def apply_action(game, pack, side, action):
             game["pendingPlay"] = None
             cb.log(f"{game['players'][side]['name']} 认输")
             return
-        if typ == "pass":
+        if typ == 'decide':
+            powers.decide(cb, side, _req_int(action.get('index'), '选项'))
+            if not game.get('choices') and game.pop('ending', False):
+                _finish_turn(cb, game['active'])
+                return
+        elif game.get('choices') and game['phase'] == 'command':
+            raise ValueError('请先完成战术选择')
+        elif typ == "pass":
             _apply_pass(cb, side)
         elif typ == "counter":
             _apply_counter(cb, side, action)
@@ -1138,8 +1241,12 @@ def apply_action(game, pack, side, action):
                 _apply_attack(cb, side, action)
             elif typ == "play":
                 _apply_play(cb, side, action)
+            elif typ == 'skill':
+                powers.skill(cb, side, _req_int(action.get('id'), '单位'))
+            elif typ == 'discard':
+                powers.discard(cb, side, _req_int(action.get('zid'), '战术牌'))
             elif typ == "end":
                 _apply_end(cb, side)
-        if typ != 'end':
+        if typ != 'end' and not game.get('choices'):
             _check_win(game, pack, cb)
     del game['logs'][:-1000]

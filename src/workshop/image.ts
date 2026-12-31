@@ -1,5 +1,6 @@
 import { el } from '../shell'
 import type { Cleanup } from './dom'
+import { isStaticSvg } from './svg'
 
 /** Accepted raster formats and their decoded magic numbers. */
 const MAGIC: ReadonlyArray<{ type: string; test: (bytes: Uint8Array) => boolean }> = [
@@ -9,6 +10,8 @@ const MAGIC: ReadonlyArray<{ type: string; test: (bytes: Uint8Array) => boolean 
 ]
 
 export const IMAGE_LIMIT = 1024 * 1024
+const SVG_TYPE = 'image/svg+xml'
+const SUPPORTED = [...MAGIC.map(entry => entry.type), SVG_TYPE]
 
 function bytesOf(dataUrl: string): Uint8Array {
   const comma = dataUrl.indexOf(',')
@@ -20,11 +23,13 @@ function bytesOf(dataUrl: string): Uint8Array {
 
 export function sniffImage(dataUrl: string): string | null {
   if (!dataUrl) return null
-  const match = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(dataUrl)
+  const match = /^data:(image\/(?:png|jpeg|webp|svg\+xml));base64,/.exec(dataUrl)
   if (!match) return null
   try {
     const bytes = bytesOf(dataUrl)
-    return MAGIC.some(entry => entry.test(bytes)) ? match[1] : null
+    if (bytes.length > IMAGE_LIMIT) return null
+    if (match[1] === SVG_TYPE) return isStaticSvg(bytes) ? SVG_TYPE : null
+    return MAGIC.some(entry => entry.type === match[1] && entry.test(bytes)) ? match[1] : null
   } catch {
     return null
   }
@@ -91,30 +96,28 @@ async function shrink(image: HTMLImageElement, target: { width: number; height: 
 
 export interface ArtTarget { width: number; height: number; label: string }
 
-/** Prepare an uploaded raster as a validated base64 data URI within the 1 MiB budget. */
+function dataUri(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error('读取图片失败。'))
+    reader.readAsDataURL(file)
+  })
+}
+
+/** Keep vector art intact; only raster uploads may need resizing. */
 export async function prepareImage(file: File, target: ArtTarget): Promise<string> {
-  const allowed = ['image/png', 'image/jpeg', 'image/webp']
-  if (!allowed.includes(file.type)) throw new Error(`${target.label}只支持 PNG / JPEG / WebP 图片。`)
-  if (file.size > IMAGE_LIMIT * 4) {
-    // Still attempt a shrink: phone cameras produce large files.
+  if (file.type === SVG_TYPE || /\.svg$/i.test(file.name)) {
+    if (file.size > IMAGE_LIMIT) throw new Error('SVG 图片不能超过 1 MiB。')
+    const data = await dataUri(file.slice(0, file.size, SVG_TYPE))
+    if (!sniffImage(data)) throw new Error('请使用 UTF-8 静态 SVG，仅支持基本图形、文字和渐变，不含 XML 声明、脚本、样式或外部资源。')
+    return data
   }
+  if (!SUPPORTED.includes(file.type)) throw new Error(`${target.label}只支持 PNG / JPEG / WebP / 静态 SVG 图片。`)
   const image = await loadBitmap(file)
   const downscale = file.size > IMAGE_LIMIT || image.naturalWidth > target.width || image.naturalHeight > target.height
-  const dataUrl = downscale
-    ? await shrink(image, target)
-    : await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result ?? ''))
-      reader.onerror = () => reject(new Error('读取图片失败。'))
-      reader.readAsDataURL(file)
-    })
-  const type = sniffImage(dataUrl)
-  if (!type) throw new Error(`${target.label}必须是不超过 1 MiB 的 PNG / JPEG / WebP 图片。`)
-  if (imageBytes(dataUrl) > IMAGE_LIMIT) {
-    const shrunk = await shrink(image, target)
-    if (imageBytes(shrunk) > IMAGE_LIMIT) throw new Error('图片压缩后仍超过 1 MiB。')
-    return shrunk
-  }
+  const dataUrl = downscale ? await shrink(image, target) : await dataUri(file)
+  if (!sniffImage(dataUrl)) throw new Error(`${target.label}必须是不超过 1 MiB 的 PNG / JPEG / WebP 图片。`)
   return dataUrl
 }
 
@@ -142,7 +145,7 @@ export function artField(value: string, options: ArtFieldOptions): ArtField {
   const actions = el('div', 'wf-ws-row')
   const pick = el('input')
   pick.type = 'file'
-  pick.accept = 'image/png,image/jpeg,image/webp'
+  pick.accept = SUPPORTED.join(',')
   pick.hidden = true
   const choose = el('button', 'wf-ws-btn', '选择图片')
   choose.type = 'button'
@@ -158,7 +161,7 @@ export function artField(value: string, options: ArtFieldOptions): ArtField {
     if (current && !type) {
       img.removeAttribute('src')
       preview.classList.add('wf-ws-art-bad')
-      info.textContent = '当前图片格式无法识别，请重新上传 PNG / JPEG / WebP。'
+      info.textContent = '当前图片格式无法识别，请重新上传 PNG / JPEG / WebP / 静态 SVG。'
     } else {
       preview.classList.toggle('wf-ws-art-bad', false)
       if (current) img.src = current

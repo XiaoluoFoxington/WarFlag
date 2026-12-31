@@ -1,10 +1,12 @@
 import './base.css'
 import { emblem, tableArt } from './art'
 import { api, Channel, pathFor, resume, validate } from './net'
-import { addPack, blank, deletePack, forget, listPacks, loadPack, remember, savePack, tickets } from './library'
+import { addPack, blank, defaultPack, deletePack, forget, listPacks, loadPack, remember, savePack, tickets } from './library'
 import { button, catalog, confirmAction, copy, el, help, image, notify, report } from './shell'
 import { mountBattle } from './battle'
 import { mountWorkshop } from './workshop'
+import { readPackFile } from './workshop/io'
+import { migratePack } from './legacy'
 import type { Cleanup, Command, Pack, Session, View } from './types'
 
 const app = document.querySelector<HTMLElement>('#app')!
@@ -137,7 +139,7 @@ async function roomForm(mode: Mode, selected?: string) {
   if (creating) {
     const field = el('label','wf-field','本局规则')
     select.required = true
-    select.add(new Option('请选择规则包',''))
+    select.add(new Option('默认规则（内置）','default'))
     try { for (const draft of await listPacks()) select.add(new Option(draft.title,draft.id)) } catch(e) { report(e) }
     select.add(new Option('机制演示（仅供试玩）','demo'))
     if (selected) select.value = selected
@@ -181,7 +183,11 @@ async function roomForm(mode: Mode, selected?: string) {
     finally {submit.disabled = false}
   }
 }
-const selectedPack = (id:string) => id==='demo' ? api<Pack>('demo') : loadPack(id)
+function selectedPack(id:string) {
+  if (id==='default') return defaultPack()
+  if (id==='demo') return api<Pack>('demo').then(migratePack)
+  return loadPack(id)
+}
 
 function historyScreen() {
   const screen = shell(home), content = el('section','wf-content')
@@ -211,19 +217,22 @@ async function library() {
   importFile.onchange = async () => {
     const file = importFile.files?.[0]; if(!file) return
     try {
-      if (file.size > 16*1024*1024) throw new Error('规则包不能超过 16 MiB。')
-      const pack: Pack = JSON.parse(await file.text()); await validate(pack); await openNew(pack)
-    } catch(e){report(e instanceof SyntaxError ? new Error('不是有效的 JSON 规则包。'):e)}
+      const pack = await readPackFile(file); await validate(pack); await openNew(pack)
+    } catch(e){report(e)}
     finally {importFile.value = ''}
   }
-  actions.append(importFile,button('复制机制演示',()=>selectedPack('demo').then(openNew).catch(report)),button('导入规则包',()=>importFile.click()),button('＋ 新建规则',()=>openNew(blank()).catch(report),'wf-btn wf-primary'))
+  actions.append(importFile,
+    button('复制默认规则',()=>selectedPack('default').then(openNew).catch(report)),
+    button('复制机制演示',()=>selectedPack('demo').then(openNew).catch(report)),
+    button('导入规则包',()=>importFile.click()),
+    button('＋ 新建规则',()=>openNew(blank()).catch(report),'wf-btn wf-primary'))
   head.append(heading('04 / WORKSHOP','规则工坊'),actions)
   content.append(head,el('p','wf-hint','草稿自动保存在此浏览器中。清除网站数据或切换设备前，请先在编辑器导出备份。'))
   screen.append(content)
   try {
     await Promise.allSettled(pending)
     const drafts = await listPacks()
-    if(!drafts.length) content.append(el('div','wf-blank','尚无本地规则。新建空白规则，或复制机制演示来查看示例。'))
+    if(!drafts.length) content.append(el('div','wf-blank','尚无本地草稿。可复制默认规则或机制演示再编辑，也可新建或导入规则。'))
     for(const draft of drafts) {
       const row = el('article','wf-list-row'), info = el('div'), tools = el('div','wf-row')
       info.append(el('h3','',draft.title),el('p','wf-hint',`本地草稿 · ${printTime(draft.modified)}`))
@@ -306,6 +315,7 @@ function lobby(screen:HTMLElement, session:Session, view:View, send:(action:Comm
 }
 
 function enter(session:Session) {
+  session.pack = migratePack(session.pack)
   const screen = shell(home)
   sessionKey(session.token)
   let battle: ReturnType<typeof mountBattle> | undefined

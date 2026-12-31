@@ -1,5 +1,6 @@
 import { el } from '../shell'
-import { actionButton, chip } from './dom'
+import { matrixRows } from '../matrix'
+import { chip, numberInput } from './dom'
 
 export type MatrixKind = 'move' | 'attack'
 
@@ -22,23 +23,6 @@ function blank(size: number, attack: boolean): string[][] {
   return cells
 }
 
-/** Split the brief's comma / newline / semicolon notation into equal-length rows. */
-function rowsOf(text: string): string[][] {
-  const trimmed = text.trim().replace(/\.\s*$/, '')
-  if (!trimmed) return []
-  if (/[\n\r;]/.test(trimmed)) {
-    return trimmed.split(/[\n\r;]+/).map(line => line.trim()).filter(Boolean).map(line => line.split(',').map(cell => cell.trim()).filter(Boolean))
-  }
-  const flat = trimmed.split(/[,\s]+/).filter(Boolean)
-  const side = Math.round(Math.sqrt(flat.length))
-  if (flat.length > 1 && side * side === flat.length) {
-    const grid: string[][] = []
-    for (let i = 0; i < side; i++) grid.push(flat.slice(i * side, (i + 1) * side))
-    return grid
-  }
-  return [flat]
-}
-
 export interface MatrixModel {
   kind: MatrixKind
   /** Whole-board reach at one cost; movement only. */
@@ -49,7 +33,7 @@ export interface MatrixModel {
 export function parseMatrix(text: string, kind: MatrixKind): MatrixModel {
   const raw = text.trim()
   if (!raw) return { kind, global: null, cells: blank(5, kind === 'attack') }
-  const rows = rowsOf(raw)
+  const rows = matrixRows(raw)
   const flat = rows.flat()
   if (kind === 'move' && flat.length === 1 && /^\d+$/.test(flat[0])) {
     return { kind, global: Number(flat[0]), cells: blank(5, false) }
@@ -118,6 +102,8 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
   const { kind } = options
   let model = parseMatrix(options.value, kind)
   let brush = kind === 'attack' ? 'f' : '1'
+  let customCost = 10
+  const brushValue = () => brush === 'custom' ? String(customCost) : brush
 
   const root = el('div', 'wf-ws-matrix')
   const head = el('div', 'wf-ws-matrix-head')
@@ -138,6 +124,7 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
   globalCost.type = 'text'
   globalCost.inputMode = 'numeric'
   globalCost.maxLength = 4
+  globalCost.setAttribute('aria-label', '全图移动费用')
   globalLabel.append(globalBox, globalText)
   globalRow.append(globalLabel, globalCost, el('span', 'wf-ws-suffix', '费用'))
 
@@ -213,31 +200,48 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
 
   const pushGlobal = () => {
     const cost = Math.min(9999, Math.max(0, Math.trunc(Number(globalCost.value.trim()) || 0)))
-    model = { kind, global: cost, cells: blank(5, false) }
-    globalBox.checked = true
+    model.global = cost
     globalCost.value = String(cost)
-    options.onChange(serialize(model))
-    paint()
+    push()
   }
 
   globalBox.addEventListener('change', () => {
     if (globalBox.checked) pushGlobal()
-    else { model = { kind, global: null, cells: blank(5, false) }; push(); paintPalette() }
+    else { model.global = null; push() }
   })
   globalCost.addEventListener('input', () => { if (globalBox.checked) pushGlobal() })
 
-  const paintPalette = () => {
-    palette.replaceChildren()
-    if (model.global !== null) { palette.hidden = true; return }
-    palette.hidden = false
-    const brushes = kind === 'move' ? ['x', '1', '2', '3', '4', '5', '6', '7', '8', '9'] : ['x', 'f']
-    for (const value of brushes) {
-      const label = value === 'x' ? (kind === 'move' ? '不可达' : '不可攻击') : value === 'f' ? '可攻击' : `费用 ${value}`
-      const node = chip(label, brush === value, () => { brush = value; paint() })
-      node.dataset.brush = value
-      palette.append(node)
+  const fill = chip('', false, () => {
+    const center = (model.cells.length - 1) / 2
+    model.cells = model.cells.map((line, r) => line.map((_, c) =>
+      r === center && c === center ? 'o' : kind === 'move' ? brushValue() : 'f'))
+    push()
+  })
+  const selectBrush = (value: string) => {
+    brush = value
+    for (const item of palette.querySelectorAll<HTMLElement>('[data-brush]')) {
+      const active = item.dataset.brush === brush
+      item.classList.toggle('wf-ws-chip-on', active)
+      if (item instanceof HTMLButtonElement) item.setAttribute('aria-pressed', String(active))
     }
+    fill.disabled = kind === 'move' && brush === 'x'
+    fill.textContent = kind === 'attack' ? '全部可攻击' : fill.disabled ? '全部填充' : `全部填 ${brushValue()}`
   }
+  const brushes = kind === 'move' ? ['x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] : ['x', 'f']
+  for (const value of brushes) {
+    const label = value === 'x' ? (kind === 'move' ? '不可达' : '不可攻击') : value === 'f' ? '可攻击' : `费用 ${value}`
+    const node = chip(label, brush === value, () => selectBrush(value))
+    node.dataset.brush = value
+    palette.append(node)
+  }
+  if (kind === 'move') {
+    const custom = el('label', 'wf-ws-chip wf-ws-custom-cost', '自定义费用')
+    custom.dataset.brush = 'custom'
+    custom.append(numberInput(customCost, value => { customCost = value; selectBrush('custom') }))
+    custom.addEventListener('focusin', () => selectBrush('custom'))
+    palette.append(custom)
+  }
+  selectBrush(brush)
 
   const paint = () => {
     grid.replaceChildren()
@@ -266,7 +270,7 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
           }
           return
         }
-        const next = brush === 'x' ? 'x' : kind === 'attack' ? 'f' : brush
+        const next = brushValue()
         model.cells[r][c] = model.cells[r][c] === next ? 'x' : next
         push()
       })
@@ -279,15 +283,10 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
       if (kind === 'attack' && value === 'f') { enabled++; if (r === center && c === center) ram = true }
     }))
     summary.textContent = model.global !== null
-      ? `全图任意位置 · 费用 ${model.global}（往返只消耗一次移动费用）`
+      ? `全图任意位置 · 费用 ${model.global}`
       : enabled
         ? `${kind === 'move' ? '可达' : '可攻击'} ${enabled} 格${kind === 'move' ? '，数字为移动到该格的费用' : ''}${ram ? '，中心为移动攻击' : ''}。点击格子切换，再点一次取消。`
         : kind === 'move' ? '当前不可移动。' : '当前不可攻击。'
-    palette.querySelectorAll('.wf-ws-chip').forEach(node => {
-      const on = node instanceof HTMLElement && node.dataset.brush === brush
-      node.classList.toggle('wf-ws-chip-on', Boolean(on))
-      node.setAttribute('aria-pressed', String(Boolean(on)))
-    })
   }
 
   const resize = (size: number) => {
@@ -304,7 +303,6 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
     model = { kind, global: null, cells: next }
     globalBox.checked = false
     push()
-    paintPalette()
     renderSizes()
   }
 
@@ -318,29 +316,20 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
   }
 
   tools.append(
-    chip('清空', false, () => { model = { kind, global: null, cells: blank(model.cells.length, kind === 'attack') }; globalBox.checked = false; push(); paintPalette() }),
-    chip(kind === 'move' ? '全部填 1' : '全部可攻击', false, () => {
-      const size = model.cells.length
-      const center = (size - 1) / 2
-      model = {
-        kind,
-        global: null,
-        cells: model.cells.map((line, r) => line.map((cell, c) => r === center && c === center ? 'o' : kind === 'move' ? '1' : 'f')),
-      }
-      push()
-    }),
+    chip('清空', false, () => { model.cells = blank(model.cells.length, kind === 'attack'); push() }),
+    fill,
     chip('仅中心', false, () => {
       model = parseMatrix(kind === 'attack' ? CENTER_ATTACK : 'x, x, x,\nx, o, x,\nx, x, x.', kind)
-      push(); paintPalette(); renderSizes()
+      push(); renderSizes()
     }),
   )
 
   head.append(el('p', 'wf-ws-hint', '↑ 上侧为敌方方向；中心 o 为自身所在格。'))
+  if (kind === 'move') head.append(el('p', 'wf-ws-hint', '选择或输入费用（0–9999），再点选格子。0 表示免费，仍计入移动次数。'))
   side.append(palette, globalRow, tools, summary)
   body.append(grid, side)
   root.append(head, sizeRow, body)
 
-  paintPalette()
   renderSizes()
   paint()
   return {
@@ -349,7 +338,6 @@ export function matrixEditor(options: MatrixEditorOptions): MatrixEditor {
       model = parseMatrix(next, kind)
       globalBox.checked = model.global !== null
       globalCost.value = String(model.global ?? 4)
-      paintPalette()
       renderSizes()
       paint()
     },

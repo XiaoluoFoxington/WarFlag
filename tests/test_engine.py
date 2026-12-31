@@ -193,6 +193,29 @@ class EngineTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_action(g, self.pack, 0, {"type": "move", "id": pc["id"], "pos": board.pos_of(2, 6)})
 
+    def test_custom_move_costs(self):
+        self.pack["units"][0]["movement"] = "x,0,x,\nx,o,23,\nx,x,x."
+        for fee, target in [(0, 17), (23, 23)]:
+            with self.subTest(fee=fee):
+                g = self.reset(fee=fee)
+                pc = self.add(0, 0, 22)
+                costs = {a["pos"]: a["cost"] for a in self.legal() if a["type"] == "move"}
+                self.assertEqual(costs, {17: 0} if fee == 0 else {17: 0, 23: 23})
+                apply_action(g, self.pack, 0, {"type": "move", "id": pc["id"], "pos": target})
+                self.assertEqual(pc["pos"], target)
+                self.assertEqual(g["players"][0]["fee"], 0)
+                self.assertEqual(pc["moved"], 1)
+                self.assertFalse(any(a["type"] == "move" for a in self.legal()))
+
+    def test_global_move_with_zero_fee(self):
+        self.pack["units"][0]["movement"] = "0."
+        g = self.reset(fee=0)
+        pc = self.add(0, 0, 35)
+        apply_action(g, self.pack, 0, {"type": "move", "id": pc["id"], "pos": 14})
+        self.assertEqual(pc["pos"], 14)
+        self.assertEqual(pc["moved"], 1)
+        self.assertEqual(g["players"][0]["fee"], 0)
+
     def test_auto_fire_kills_mover(self):
         g = self.reset()
         mover = self.add(0, 0, board.pos_of(0, 7))
@@ -225,6 +248,9 @@ class EngineTest(unittest.TestCase):
         apply_action(g, self.pack, 0, {"type": "move", "id": bomber["id"], "pos": board.pos_of(1, 5)})
         self.assertNotIn(victim, g["pieces"])
         self.assertEqual(bomber["pos"], board.airfield_positions(0)[0])
+        for seat in (0, 1):
+            self.assertEqual(view_game(g, self.pack, seat)['lastMove'],
+                             {'seq': 1, 'id': bomber['id'], 'pos': board.pos_of(1, 5)})
         self.assertEqual(g["players"][0]["fee"], 46)
 
     # -- tower -------------------------------------------------------------
@@ -234,6 +260,7 @@ class EngineTest(unittest.TestCase):
         air = self.add(2, 1, board.pos_of(2, 5))
         apply_action(g, self.pack, 1, {"type": "move", "id": air["id"], "pos": board.pos_of(2, 6)})
         self.assertNotIn(air, g["pieces"])
+        self.assertEqual(view_game(g, self.pack, 0)['lastMove']['pos'], board.pos_of(2, 6))
         self.assertIn(tower, g["pieces"])
 
     # -- active attack -----------------------------------------------------

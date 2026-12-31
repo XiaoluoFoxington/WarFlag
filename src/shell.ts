@@ -71,6 +71,7 @@ export function catalog(pack: Pack) {
   if (pack.author) body.append(el('p','wf-meta',`作者 / ${pack.author}`))
   const tabs = el('div','wf-catalog-tabs'), list = el('div','wf-catalog')
   const group = [pack.countries,pack.units,pack.cards]
+  const availability = (cid?: number | null) => cid == null ? '通用' : `${pack.countries.find(c=>c.cid===cid)?.name || `国家 #${cid}`}专属`
   const render = (index: number) => {
     Array.from(tabs.children).forEach((tab,i)=>tab.setAttribute('aria-pressed', String(i===index)))
     list.replaceChildren()
@@ -83,13 +84,13 @@ export function catalog(pack: Pack) {
       let src: string, info: string
       if ('uid' in item) {
         src = item.icon || emblem(item.mode==='normal'?item.branch:item.mode, item.uid)
-        info = `${({land:'陆军',sea:'海军',air:'空军'})[item.branch]} · 部署 ${item.cost} · 移动 ${item.moves} 次${item.capture?' · 可攻陷':''}`
+        info = `${({land:'陆军',sea:'海军',air:'空军'})[item.branch]} · 部署 ${item.cost} · 移动 ${item.moves} 次${item.capture?' · 可攻陷':''} · ${availability(item.country)}`
       } else if ('cid' in item) {
         src = item.icon || emblem('flag', item.cid)
         info = `初始 ${item.fee} 费用 · ${item.lines.map(l=>l==='land'?'陆':'海').join(' / ')}`
       } else {
         src = item.art || emblem('card', item.zid)
-        info = `${item.cost} 费用 · ${item.copies} 张 · ${item.country===null ? '通用' : (pack.countries.find(c=>c.cid===item.country)?.name || '')+'专属'}`
+        info = `${item.cost} 费用 · ${item.copies ? `${item.copies} 张` : '不入牌堆'} · ${availability(item.country)}`
       }
       content.append(el('div','wf-meta',info),el('p','wf-hint',item.description))
       row.append(image(src,'wf-entry-icon'),content); list.append(row)
@@ -103,11 +104,11 @@ export function catalog(pack: Pack) {
 export function help() {
   const {body} = dialog('快速上手')
   const steps = [
-    ['01 / 准备规则','在规则工坊新建或导入规则。想先试一局？创建房间时选择「机制演示」，不会改动你的草稿。'],
+    ['01 / 准备规则','创建房间即可使用「默认规则」，也可选择「机制演示」试玩。想改规则？在规则工坊复制一份再编辑，或新建、导入自己的规则。'],
     ['02 / 两人入场','房主把邀请链接发给同一局域网内的朋友。两人选好国家后，房主可随机或指定先手，再开始对局。房间码用于加入，个人恢复码只给自己留存。'],
     ['03 / 部署与指挥','每回合获得 8 费用并抽一张牌，余额保留。选单位再点亮起的格子部署。每枚棋子可在当回合移动，或主动攻击一次。移动进入敌军正前方射程会触发自动攻击。'],
     ['04 / 穿过前线','陆军走陆线，海军走海线，空军从机场出发。中央四排是前线，不可部署。战线不能攻击前线，前线可以攻击战线。具体行动由规则包决定。'],
-    ['05 / 胜负与存档','让可攻陷单位抵达对方底线。失守的战线不能再部署，失守四条即战败。对局自动保存在房主电脑；退出界面不算投降，重新启动后可从「继续对局」恢复。结算后由房主选「再来一局」，双方回到原准备室。'],
+    ['05 / 胜负与存档','让可攻陷单位抵达对方底线。失守的战线不能再部署，通常失守四条战败；默认规则中日本和苏联有特殊坚守条件。对局自动保存在房主电脑；退出界面不算投降，可从「继续对局」恢复。结算后由房主选「再来一局」。'],
   ]
   for (const [name,desc] of steps) body.append(el('h3','wf-step',name),el('p','wf-hint',desc))
 }

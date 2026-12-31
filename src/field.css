@@ -48,8 +48,10 @@
 .bf-panel-info p { font-size:clamp(12px,3.7cqw,16px); color:#ced1c8; display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:clip }
 .bf-actionbar { grid-area:actions; display:grid; gap:8px }
 .bf-action-hint { font-size:13px; color:#d4dbd3; text-overflow:ellipsis; overflow:hidden; white-space:nowrap }
-.bf-action-buttons { gap:5px }
-.bf-action-buttons .bf-btn:last-child:not(.bf-resign) { margin-left:auto; flex:1 }
+.bf-action-buttons { gap:5px; flex-wrap:wrap }
+.bf-action-buttons .bf-btn { flex-shrink:0 }
+.bf-action-buttons .bf-discard { color:#ffdb9d; border-color:#a58b53 }
+.bf-action-buttons .bf-btn:last-child:not(.bf-resign) { margin-left:auto; flex:1 0 auto }
 .bf-report { grid-area:report }
 .bf-reserves { --surface:#10171a; grid-area:orders; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--surface); border:1px solid var(--edge); container-type:size }
 .bf-tabs { background:#262d2c; box-shadow:inset 0 -1px var(--edge); height:clamp(30px,14cqh,46px) }
@@ -64,6 +66,8 @@
 .bf-card-img,.bf-unitcard-img { width:100%; height:100%; min-height:0; object-fit:contain; background:#121b20 }
 .bf-card strong,.bf-unitcard strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; padding:3px; font-size:clamp(11px,3.5cqw,14px); font-weight:650; border-top:1px solid var(--edge) }
 .bf-price { position:absolute; top:0; left:0; background:#131918ed; color:#ffd581; padding:1px 5px; font:700 12px/1.5 var(--mono); border:1px solid #ffd58166 }
+.bf-card-count { position:absolute; right:0; top:0; padding:2px 4px; border-bottom-left-radius:6px; font:800 12px/1.4 var(--mono); color:#101c21; background:#9fe0da; box-shadow:0 1px 4px #0008 }
+@container (width < 340px) { .bf-card-count { font-size:10px; padding-inline:2px } }
 .bf-inactive img { filter:grayscale(.75) brightness(.75) }
 .bf-tray button[aria-pressed=true],.bf-tray button:hover { border-color:var(--brass); box-shadow:0 0 0 1px var(--brass); color:var(--brass); transform:translateY(-2px) }
 @container (width < 270px) { .bf-tab { font-size:11px; padding:0 4px } .bf-page { padding:0 5px } .bf-tabs small { padding-inline:2px; font-size:10px } }
@@ -74,10 +78,14 @@
   .bf-price { font-size:10px; padding-inline:2px }
 }
 /* Both airfields and all eight ranks remain visible at once. */
-.bf-boardarea { grid-area:map; display:grid; grid-template-rows:8% 6% minmax(0,1fr) 6% 8%; gap:clamp(2px,.55dvh,7px); container-type:size }
-.bf-seat { --side:#8ad8ea; background:linear-gradient(90deg,#24414b,#142128 65%); border:1px solid var(--edge); border-left:3px solid var(--side) }
+.bf-boardarea { position:relative; grid-area:map; display:grid; grid-template-rows:8% 6% minmax(0,1fr) 6% 8%; gap:clamp(2px,.55dvh,7px); container-type:size }
+.bf-seat { --side:#8ad8ea; background:linear-gradient(90deg,#24414b,#142128 65%); border:1px solid var(--edge); border-left:3px solid var(--side); padding:0; text-align:left }
 .bf-seat-foe { --side:#fc907d; background:linear-gradient(90deg,#4f302b,#251e1d 65%) }
 .bf-seat-active { border-color:var(--side) }
+.bf-seat:hover,.bf-seat:focus-visible { box-shadow:inset 0 0 0 1px var(--side) }
+.bf-status-link { color:var(--side); flex:none; font-size:clamp(10px,3cqw,13px); white-space:nowrap }
+.bf-has-status { color:var(--brass); font-weight:700 }
+.bf-seat:hover .bf-status-link { text-decoration:underline }
 .bf-seat-head { height:100%; gap:2.5cqw; padding:0 2.5cqw }
 .bf-portrait { height:78%; aspect-ratio:1; flex:none }
 .bf-portrait-img { height:100%; width:100%; object-fit:cover }
@@ -108,9 +116,10 @@
 .bf-home-line { top:75% }
 .bf-towerline .bf-towerslot { grid-row:1; justify-self:center; width:clamp(15px,6cqw,32px); height:clamp(12px,2.4cqh,24px); transform:translateY(-50%); border:1px solid #73939e; background:#17242a; pointer-events:none }
 .bf-away-line .bf-towerslot { border-color:#bd877b; background:#302422 }
-.bf-towerline .bf-slot-ghost { opacity:.85 }
+.bf-tower-add { color:#ffe6ac; font:700 20px/1 var(--mono) }
 .bf-towerline :is(.bf-slot-filled,.bf-slot-deploy) { width:clamp(26px,10cqw,48px); height:clamp(22px,4.2cqh,42px); pointer-events:auto; box-shadow:0 2px 6px #0009 }
 .bf-towerline .bf-slot-deploy { background:#725320; outline:2px solid var(--brass) }
+.bf-towerline .bf-can-hit { background:#a33d2e; outline:2px solid #ff927b }
 .bf-towerline .bf-cost { right:auto; left:85%; bottom:0; font-size:10px; padding:1px; pointer-events:none }
 .bf-towerline .bf-piece { border-width:1px }
 .bf-floating { display:none }
@@ -138,10 +147,14 @@
 .bf-piece-foe { border-color:#ff917e; background:#40201c }
 .bf-piece-sel { border-color:#ffe088 }
 .bf-piece-img { object-fit:contain }
+.bf-in-transit { opacity:0 }
+.bf-piece.bf-flight { position:absolute; z-index:5; pointer-events:none; box-shadow:0 5px 12px #0009; border-radius:4px }
+.bf-flight .bf-dot { display:none }
 .bf-piece-name { display:block; text-align:center; font-size:clamp(10px,2.8cqw,13px); line-height:1.25; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .bf-chip-slot .bf-piece-labels,.bf-piece-meta { display:none }
 .bf-dot { position:absolute; top:0; left:0; font:10px var(--mono); background:#071115cc; color:var(--brass) }
 .bf-dot-att { left:auto; right:0 }
+.bf-dot-rest { color:#caeafc; background:#1c4b65 }
 .bf-dot-hide { top:auto; bottom:0 }
 @container (height < 510px) { .bf-piece-labels,.bf-portrait,.bf-country,.bf-seat-right .bf-meta { display:none } .bf-stack { padding:1px } .bf-seat-head { gap:4px } .bf-strips { padding:0 } }
 @container (width < 240px) { .bf-strip-label,.bf-portrait,.bf-seat-right .bf-meta { display:none } .bf-seat-right { gap:5px } }
@@ -172,11 +185,11 @@
   .bf-float-head small { font:11px var(--mono); flex:none }
   .bf-floating .bf-info-banner { flex:1; gap:6px }
   .bf-floating .bf-info-title > * { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+  .bf-float-head:has(small) .bf-info-title .bf-meta { font-size:11px }
   .bf-float-body { overflow:clip }
   .bf-float-body .bf-pages { display:block; column-count:1; column-gap:0; column-fill:auto }
   .bf-pages > * { margin-bottom:6px }
   .bf-pages > :not(.bf-desc,.bf-hooks,.bf-cargo-box),.bf-pages .bf-cargo-item { break-inside:avoid }
-  .bf-floating .bf-matrix i { width:clamp(8px,1.8dvh,14px); height:clamp(8px,1.8dvh,14px); line-height:1.2 }
   .bf-floating .bf-stat strong { overflow-wrap:anywhere }
   .bf-floating .bf-info { gap:6px }
   .bf-floating .bf-info-img { width:38px; height:38px; object-fit:contain }
@@ -188,7 +201,7 @@
   .bf-actionbar { display:flex; align-items:center; justify-content:space-between }
   .bf-action-hint { flex:1 }
   .bf-head-meta { font-size:13px }
-  .bf-action-buttons { flex:none }
+  .bf-action-buttons { flex:none; max-width:100%; justify-content:flex-end }
   .bf-action-buttons .bf-btn { padding:7px 10px }
   .bf-foe-hand { display:none }
   .bf-tray { gap:5px; padding:5px }

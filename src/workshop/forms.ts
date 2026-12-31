@@ -8,7 +8,7 @@ import {
 import { artField } from './image'
 import { matrixEditor } from './matrix'
 import {
-  applyUnitLocks, BRANCH_LABEL, DAMAGE_LABEL, MODE_LABEL, TARGET_LABEL, TERRAIN_LABEL,
+  applyUnitLocks, BRANCH_LABEL, DAMAGE_LABEL, EVENT_LABEL, KIND_LABEL, MODE_LABEL, SCOPE_LABEL, TARGET_LABEL, TERRAIN_LABEL,
 } from './model'
 
 export interface FormHost {
@@ -34,6 +34,19 @@ const DEFAULT_MOVE = 'x, 2, x,\n2, o, 2,\nx, 2, x.'
 const DEFAULT_ATTACK = 'x, f, x,\nf, o, f,\nx, f, x.'
 
 interface Page { name: string; body: HTMLElement; mount?: () => Cleanup }
+
+function countryField(entity: UnitDef | CardDef, host: FormHost, onChange?: () => void) {
+  const options = [{ value: '', label: '通用（所有国家可用）' }]
+  for (const { cid, name } of host.pack.countries) options.push({ value: String(cid), label: `${name} · ${cid}` })
+  const current = String(entity.country ?? '')
+  // Single-entity imports preserve references, even when a country is not in this pack yet.
+  if (!options.some(option => option.value === current)) options.push({ value: current, label: `缺少国家 #${current}，请重新选择` })
+  return field('属于', selectBox(current, options, value => {
+    entity.country = value === '' ? null : Number(value)
+    onChange?.()
+    host.touch()
+  }), 'uid' in entity ? '专属单位只能由对应国家部署' : '专属牌只能由对应国家使用')
+}
 
 /** Keep form controls alive across tabs (including in-progress AI drafts). */
 function tabbedForm(host: FormHost, pages: Page[]): FormHandle {
@@ -70,21 +83,41 @@ function tabbedForm(host: FormHost, pages: Page[]): FormHandle {
 function effects(kind: 'unit' | 'country' | 'card', entity: { hooks: Hook[] }, host: FormHost, cardTarget?: () => CardDef['target']): Page {
   const body = el('div', 'wf-ws-hooks')
   const inner = el('div', 'wf-hooks-host')
-  body.append(inner)
-  if (kind === 'unit') {
-    body.append(actionButton('清空效果', () => {
-      confirmAction('清空此单位的所有效果？', '已配置的事件和积木将被删除。', '清空', () => {
-        entity.hooks = []
-        host.rerender()
-      })
-    }, 'danger'))
+  body.append(inner, actionButton('清空效果积木', () => {
+    confirmAction(`清空此${KIND_LABEL[kind]}的效果积木？`, '全部常驻规则、触发事件和积木将被删除。', '清空', () => {
+      entity.hooks = []
+      host.rerender()
+    })
+  }, 'danger'))
+
+  const jump = el('select', 'wf-ws-input wf-ws-select')
+  jump.setAttribute('aria-label', '跳转到效果组')
+  jump.onchange = () => {
+    const group = inner.querySelector<HTMLElement>(`.wf-hook[data-hook="${jump.value}"]`)
+    jump.selectedIndex = 0
+    group?.scrollIntoView({ block: 'start' })
+    group?.querySelector<HTMLElement>('.wf-hook__event')?.focus({ preventScroll: true })
+  }
+  const refreshJump = () => {
+    jump.hidden = entity.hooks.length < 3
+    if (jump.hidden) return
+    const options = entity.hooks.map(({ event, when, scope }, i) => {
+      const timing = event === 'rules' ? '' : `${when === 'before' ? '前' : '后'} · ${SCOPE_LABEL[scope]}`
+      return new Option(`${i + 1}. ${EVENT_LABEL[event]}${timing}`, String(i))
+    })
+    jump.replaceChildren(new Option(`跳转到效果组（共 ${options.length} 组）`, ''), ...options)
   }
   return {
     name: '效果积木', body,
-    mount: () => mountBlocks(inner, entity.hooks, {
-      kind, pack: host.pack, cardTarget, notify: host.notify,
-      change: hooks => { entity.hooks = hooks; host.touch() },
-    }),
+    mount: () => {
+      const cleanup = mountBlocks(inner, entity.hooks, {
+        kind, pack: host.pack, cardTarget, notify: host.notify,
+        change: hooks => { entity.hooks = hooks; refreshJump(); host.touch() },
+      })
+      inner.querySelector('.wf-blocks__canvas')?.before(jump)
+      refreshJump()
+      return cleanup
+    },
   }
 }
 
@@ -130,9 +163,10 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
       }
       return wrap
     })(), '切换模式会按玩法规则锁定并修正相关字段'),
+    countryField(unit, host),
   )
   const descField = field('单位说明', multiline(unit.description, value => { unit.description = value; host.touch() }, {
-    rows: 3, max: 4000, placeholder: '给玩家看的机制说明，建议覆盖每个特殊机制。',
+    rows: 3, max: 4000, placeholder: '向玩家说明此单位的行动规则和触发效果。',
   }), '可空，最多 4000 字')
   descField.classList.add('wf-ws-wide')
   basics.append(descField)
@@ -208,7 +242,7 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
 
   /* 图标 */
   const icon = artField(unit.icon, {
-    label: '图标', hint: '建议 128×128，PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
+    label: '图标', hint: '建议 128×128，SVG/PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
     placeholder: '占位图标', onChange: value => { unit.icon = value; host.touch() },
   })
   pages.push({ name: '单位图标', body: icon.root }, effects('unit', unit, host))
@@ -220,25 +254,27 @@ export function unitForm(unit: UnitDef, host: FormHost): FormHandle {
 /* ------------------------------------------------------------------ */
 
 export function cardForm(card: CardDef, host: FormHost): FormHandle {
-  const pack = host.pack
-
   const grid = el('div', 'wf-ws-grid')
+  const copiesField = () => field('牌堆数量', numberInput(card.copies, value => {
+    card.copies = value
+    host.touch()
+  }, { min: card.country === null ? 1 : 0, max: 999 }), card.country === null
+    ? '通用牌至少 1 张。设为国家专属后可填 0。'
+    : '填 0 则不入牌堆，仅可作为起始牌或通过效果获得。')
+  let copies = copiesField()
   grid.append(
     field('名称', textInput(card.name, value => { card.name = value; host.touch() }, { max: 60, placeholder: '例如：发展' }), '必填'),
     field('费用', numberInput(card.cost, value => { card.cost = value; host.touch() }, { min: 0, max: 9999 })),
-    field('牌堆数量', numberInput(card.copies, value => { card.copies = value; host.touch() }, { min: 1, max: 999 })),
-    field('属于', (() => {
-      const select = el('select', 'wf-ws-input wf-ws-select')
-      const generic = el('option'); generic.value = ''; generic.textContent = '通用（所有国家可用）'
-      select.append(generic)
-      for (const country of pack.countries) {
-        const option = el('option'); option.value = String(country.cid); option.textContent = `${country.name} · ${country.cid}`
-        select.append(option)
+    copies,
+    countryField(card, host, () => {
+      if (card.country === null && card.copies === 0) {
+        card.copies = 1
+        host.notify('通用牌必须入牌堆，已将数量改为 1 张。')
       }
-      select.value = card.country === null ? '' : String(card.country)
-      select.addEventListener('change', () => { card.country = select.value === '' ? null : Number(select.value); host.touch() })
-      return select
-    })(), '专属牌只能由对应国家使用'),
+      const next = copiesField()
+      copies.replaceWith(next)
+      copies = next
+    }),
     field('目标', card.counter
       ? el('div', 'wf-ws-locked', '反制牌无目标')
       : selectBox(card.target, [
@@ -252,14 +288,14 @@ export function cardForm(card: CardDef, host: FormHost): FormHandle {
     card.target = value ? 'none' : 'any'
     if (value) card.hooks = []
     host.rerender()
-  }, '反制牌用于响应敌方通用战术牌，自身不携带其他效果'))
+  }, '用于响应敌方通用战术牌。勾选后会清除效果积木。'))
   grid.append(counterRow)
   const descField = field('战术说明', multiline(card.description, value => { card.description = value; host.touch() }, { rows: 3, max: 4000 }), '可空')
   descField.classList.add('wf-ws-wide')
   grid.append(descField)
 
   const art = artField(card.art, {
-    label: '卡面', hint: '建议 540×856，PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡面' },
+    label: '卡面', hint: '建议 540×856，SVG/PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡面' },
     placeholder: '占位卡面', onChange: value => { card.art = value; host.touch() },
   })
   return tabbedForm(host, [
@@ -324,11 +360,11 @@ export function countryForm(country: CountryDef, host: FormHost): FormHandle {
   cardWrap.append(el('p', 'wf-ws-hint', '开局加入手牌；只能选择通用牌或本国专属牌。'), cardBox)
 
   const icon = artField(country.icon, {
-    label: '图标', hint: '建议 128×128，PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
+    label: '图标', hint: '建议 128×128，SVG/PNG/JPEG/WebP，≤1 MiB', target: { width: 128, height: 128, label: '图标' },
     placeholder: '占位徽章', onChange: value => { country.icon = value; host.touch() },
   })
   const back = artField(country.back, {
-    label: '卡背面', hint: '建议 540×856，PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡背面' },
+    label: '卡背面', hint: '建议 540×856，SVG/PNG/JPEG/WebP，≤1 MiB', target: { width: 540, height: 856, label: '卡背面' },
     placeholder: '占位卡背', onChange: value => { country.back = value; host.touch() },
   })
   return tabbedForm(host, [

@@ -1,0 +1,1849 @@
+{
+  "unit": {
+    "infantry": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "unitRule",
+            "rule": "attackTower",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "light": [],
+    "heavy": [],
+    "aa": [],
+    "sub": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "unitRule",
+            "rule": "ramSea",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "camp": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "unitRule",
+            "rule": "cardOnly",
+            "value": 1
+          },
+          {
+            "op": "unitRule",
+            "rule": "cap",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "guards": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "upgradeOf",
+            "uid": 0
+          },
+          {
+            "op": "unitRule",
+            "rule": "attackTower",
+            "value": 1
+          },
+          {
+            "op": "unitRule",
+            "rule": "ramSea",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "scout": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "upgradeOf",
+            "uid": 1
+          }
+        ]
+      },
+      {
+        "event": "deploy",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "bonusMove",
+            "mode": "add",
+            "target": "unit",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "armor": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "upgradeOf",
+            "uid": 2
+          }
+        ]
+      }
+    ],
+    "flak": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "upgradeOf",
+            "uid": 3
+          },
+          {
+            "op": "unitRule",
+            "rule": "flak",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "atomic": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "unitRule",
+            "rule": "locked",
+            "value": 1
+          },
+          {
+            "op": "unitRule",
+            "rule": "blast",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "deploy",
+        "when": "after",
+        "scope": "unit",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "freeMoves",
+            "mode": "add",
+            "target": "unit",
+            "value": 2
+          }
+        ]
+      }
+    ]
+  },
+  "card": {
+    "advance": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "relocate",
+            "target": "chosen",
+            "direction": "forward"
+          }
+        ]
+      }
+    ],
+    "mobilize": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "credit",
+            "target": "self",
+            "uid": 0,
+            "value": 3
+          }
+        ]
+      }
+    ],
+    "spy": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "randomCard",
+            "target": "self",
+            "pool": "hand",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "race": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "schedule",
+            "target": "self",
+            "timing": "end",
+            "body": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "deployed",
+                  "target": "self"
+                },
+                "cmp": "<",
+                "right": {
+                  "field": "deployed",
+                  "target": "enemy"
+                },
+                "then": [
+                  {
+                    "op": "fee",
+                    "target": "self",
+                    "value": -5
+                  }
+                ],
+                "else": []
+              },
+              {
+                "op": "if",
+                "left": {
+                  "field": "deployed",
+                  "target": "self"
+                },
+                "cmp": ">",
+                "right": {
+                  "field": "deployed",
+                  "target": "enemy"
+                },
+                "then": [
+                  {
+                    "op": "fee",
+                    "target": "enemy",
+                    "value": -5
+                  }
+                ],
+                "else": []
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "rest": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "exclude",
+            "filter": "immobile"
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "nextRest",
+            "mode": "add",
+            "target": "chosen",
+            "value": 1
+          },
+          {
+            "op": "schedule",
+            "target": "owner",
+            "timing": "start",
+            "body": [
+              {
+                "op": "fee",
+                "target": "owner",
+                "value": 5
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "recruit": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "price",
+            "basis": "deployed",
+            "factor": 1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "discount",
+            "mode": "add",
+            "target": "self",
+            "value": 1
+          },
+          {
+            "op": "quota",
+            "target": "self",
+            "branch": "land",
+            "value": 2
+          },
+          {
+            "op": "quota",
+            "target": "self",
+            "branch": "sea",
+            "value": 2
+          },
+          {
+            "op": "quota",
+            "target": "self",
+            "branch": "air",
+            "value": 2
+          },
+          {
+            "op": "schedule",
+            "target": "self",
+            "timing": "everyStart",
+            "body": [
+              {
+                "op": "give",
+                "target": "self",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "bushido": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "price",
+            "basis": "round",
+            "factor": 1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "choose",
+            "target": "self",
+            "title": "武士道 · 选择特性",
+            "options": [
+              {
+                "label": "剑 · 步兵免费前进",
+                "body": [
+                  {
+                    "op": "grantStep",
+                    "target": "self",
+                    "uid": 0,
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "label": "菊 · 阵亡后增援",
+                "body": [
+                  {
+                    "op": "mark",
+                    "name": "菊",
+                    "mode": "set",
+                    "target": "self",
+                    "value": 1
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "op": "schedule",
+            "target": "self",
+            "timing": "everyStart",
+            "body": [
+              {
+                "op": "give",
+                "target": "self",
+                "value": 11
+              },
+              {
+                "op": "give",
+                "target": "self",
+                "value": 12
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "wager": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "bid",
+            "minimum": 1,
+            "maximum": 3,
+            "dest": "支付",
+            "body": [
+              {
+                "op": "schedule",
+                "target": "self",
+                "timing": "currentEnd",
+                "body": [
+                  {
+                    "op": "if",
+                    "left": {
+                      "field": "kills",
+                      "target": "self"
+                    },
+                    "cmp": ">=",
+                    "right": {
+                      "variable": "支付"
+                    },
+                    "then": [
+                      {
+                        "op": "math",
+                        "left": {
+                          "variable": "支付"
+                        },
+                        "symbol": "mul",
+                        "right": 2,
+                        "dest": "奖励"
+                      },
+                      {
+                        "op": "fee",
+                        "target": "self",
+                        "value": {
+                          "variable": "奖励"
+                        }
+                      }
+                    ],
+                    "else": [
+                      {
+                        "op": "repeat",
+                        "value": {
+                          "variable": "支付"
+                        },
+                        "body": [
+                          {
+                            "op": "give",
+                            "target": "enemy",
+                            "value": 2
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "germ": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "blockIfMarked",
+            "name": "本轮已反击"
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "schedule",
+            "target": "enemy",
+            "timing": "start",
+            "body": [
+              {
+                "op": "change",
+                "stat": "surcharge",
+                "mode": "add",
+                "target": "enemy",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "wolfpack": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "mark",
+            "name": "潜艇增援",
+            "mode": "set",
+            "target": "self",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "berlin": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "spawn",
+            "target": "self",
+            "uid": 3,
+            "placement": "auto",
+            "value": 3
+          }
+        ]
+      }
+    ],
+    "camp": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "spawn",
+            "target": "self",
+            "uid": 9,
+            "placement": "choose",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "seaLion": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "cardRule",
+            "rule": "expire",
+            "value": 1
+          },
+          {
+            "op": "exclude",
+            "filter": "air"
+          },
+          {
+            "op": "exclude",
+            "filter": "tower"
+          },
+          {
+            "op": "excludeUnit",
+            "uid": 6
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "remove",
+            "target": "chosen"
+          }
+        ]
+      }
+    ],
+    "plan": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "income",
+            "mode": "add",
+            "target": "self",
+            "value": 1
+          },
+          {
+            "op": "choose",
+            "target": "self",
+            "title": "五年计划 · 选择免费部署",
+            "options": [
+              {
+                "label": "步兵×3、轻坦×2",
+                "body": [
+                  {
+                    "op": "credit",
+                    "target": "self",
+                    "uid": 0,
+                    "value": 3
+                  },
+                  {
+                    "op": "credit",
+                    "target": "self",
+                    "uid": 1,
+                    "value": 2
+                  }
+                ]
+              },
+              {
+                "label": "轰炸机×1",
+                "body": [
+                  {
+                    "op": "credit",
+                    "target": "self",
+                    "uid": 7,
+                    "value": 1
+                  }
+                ]
+              },
+              {
+                "label": "轻坦、重坦各一次",
+                "body": [
+                  {
+                    "op": "credit",
+                    "target": "self",
+                    "uid": 1,
+                    "value": 1
+                  },
+                  {
+                    "op": "credit",
+                    "target": "self",
+                    "uid": 2,
+                    "value": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "lastLine": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fortify",
+            "target": "self"
+          }
+        ]
+      }
+    ],
+    "winter": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "each",
+            "target": "all",
+            "body": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "baseUid",
+                  "target": "each"
+                },
+                "cmp": "!=",
+                "right": 0,
+                "then": [
+                  {
+                    "op": "destroy",
+                    "target": "each"
+                  }
+                ],
+                "else": []
+              }
+            ]
+          },
+          {
+            "op": "change",
+            "stat": "permafrost",
+            "mode": "add",
+            "target": "self",
+            "value": 1
+          },
+          {
+            "op": "change",
+            "stat": "permafrost",
+            "mode": "add",
+            "target": "enemy",
+            "value": 1
+          },
+          {
+            "op": "change",
+            "stat": "moveTax",
+            "mode": "add",
+            "target": "enemy",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "bonds": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "cardRule",
+            "rule": "limit",
+            "value": 3
+          },
+          {
+            "op": "cardRule",
+            "rule": "discard",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "schedule",
+            "target": "self",
+            "timing": "start",
+            "body": [
+              {
+                "op": "fee",
+                "target": "self",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "op": "schedule",
+            "target": "enemy",
+            "timing": "end",
+            "body": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "fee",
+                  "target": "enemy"
+                },
+                "cmp": ">=",
+                "right": 2,
+                "then": [
+                  {
+                    "op": "fee",
+                    "target": "enemy",
+                    "value": -2
+                  }
+                ],
+                "else": [
+                  {
+                    "op": "give",
+                    "target": "self",
+                    "value": 25
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "event": "discard",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "aid": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "cardRule",
+            "rule": "response",
+            "value": 1
+          },
+          {
+            "op": "cardRule",
+            "rule": "discard",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "aid",
+            "mode": "add",
+            "target": "enemy",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "discard",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 2
+          }
+        ]
+      }
+    ],
+    "sanction": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "cardRule",
+            "rule": "response",
+            "value": 1
+          },
+          {
+            "op": "cardRule",
+            "rule": "unique",
+            "value": 1
+          },
+          {
+            "op": "cardRule",
+            "rule": "discard",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "surcharge",
+            "mode": "add",
+            "target": "enemy",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "discard",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "liberate": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "price",
+            "basis": "round",
+            "factor": -1
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "income",
+            "mode": "add",
+            "target": "self",
+            "value": 2
+          }
+        ]
+      }
+    ],
+    "research": [
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "permission",
+            "uid": 14,
+            "target": "self",
+            "value": 1
+          }
+        ]
+      }
+    ],
+    "airdrop": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "cardRule",
+            "rule": "discard",
+            "value": 1
+          },
+          {
+            "op": "exclude",
+            "filter": "air"
+          },
+          {
+            "op": "exclude",
+            "filter": "nonstandard"
+          },
+          {
+            "op": "exclude",
+            "filter": "immobile"
+          }
+        ]
+      },
+      {
+        "event": "play",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "relocate",
+            "target": "chosen",
+            "direction": "airdrop"
+          }
+        ]
+      },
+      {
+        "event": "discard",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 1
+          }
+        ]
+      }
+    ]
+  },
+  "country": {
+    "japan": [
+      {
+        "event": "turnStart",
+        "when": "before",
+        "scope": "any",
+        "blocks": [
+          {
+            "op": "math",
+            "left": {
+              "field": "turn",
+              "target": "self"
+            },
+            "symbol": "mod",
+            "right": 2,
+            "dest": "先手回合"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "先手回合"
+            },
+            "cmp": "==",
+            "right": 1,
+            "then": [
+              {
+                "op": "mark",
+                "name": "本轮已反击",
+                "mode": "set",
+                "target": "self",
+                "value": 0
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "kill",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "pickUnit",
+            "target": "enemies",
+            "title": "神风敢死队 · 选择消灭目标",
+            "radius": 1,
+            "group": "sameAir",
+            "body": [
+              {
+                "op": "remove",
+                "target": "chosen"
+              },
+              {
+                "op": "mark",
+                "name": "本轮已反击",
+                "mode": "set",
+                "target": "self",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "event": "loss",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "readMark",
+            "name": "菊",
+            "target": "self",
+            "dest": "菊"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "菊"
+            },
+            "cmp": "==",
+            "right": 1,
+            "then": [
+              {
+                "op": "math",
+                "left": {
+                  "field": "dead",
+                  "target": "self"
+                },
+                "symbol": "mod",
+                "right": 3,
+                "dest": "余数"
+              },
+              {
+                "op": "if",
+                "left": {
+                  "variable": "余数"
+                },
+                "cmp": "==",
+                "right": 0,
+                "then": [
+                  {
+                    "op": "spawn",
+                    "target": "self",
+                    "uid": 0,
+                    "placement": "front",
+                    "value": 1
+                  }
+                ],
+                "else": []
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "capture",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "lost",
+              "target": "self"
+            },
+            "cmp": "==",
+            "right": 5,
+            "then": [
+              {
+                "op": "readMark",
+                "name": "延长回合",
+                "target": "self",
+                "dest": "延长回合"
+              },
+              {
+                "op": "change",
+                "stat": "grace",
+                "mode": "set",
+                "target": "self",
+                "value": 4
+              },
+              {
+                "op": "change",
+                "stat": "grace",
+                "mode": "add",
+                "target": "self",
+                "value": {
+                  "variable": "延长回合"
+                }
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "capture",
+        "when": "after",
+        "scope": "enemy",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "lost",
+              "target": "self"
+            },
+            "cmp": ">=",
+            "right": 4,
+            "then": [
+              {
+                "op": "mark",
+                "name": "延长回合",
+                "mode": "add",
+                "target": "self",
+                "value": 1
+              },
+              {
+                "op": "change",
+                "stat": "grace",
+                "mode": "add",
+                "target": "self",
+                "value": 1
+              },
+              {
+                "op": "if",
+                "left": {
+                  "field": "lost",
+                  "target": "enemy"
+                },
+                "cmp": ">=",
+                "right": 4,
+                "then": [
+                  {
+                    "op": "win",
+                    "target": "self"
+                  }
+                ],
+                "else": []
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "turnEnd",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "lost",
+              "target": "self"
+            },
+            "cmp": "==",
+            "right": 5,
+            "then": [
+              {
+                "op": "change",
+                "stat": "grace",
+                "mode": "add",
+                "target": "self",
+                "value": -1
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "defeat",
+        "when": "before",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "count",
+              "target": "friends"
+            },
+            "cmp": ">",
+            "right": 0,
+            "then": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "lost",
+                  "target": "self"
+                },
+                "cmp": "<",
+                "right": 5,
+                "then": [
+                  {
+                    "op": "cancel"
+                  }
+                ],
+                "else": [
+                  {
+                    "op": "if",
+                    "left": {
+                      "field": "grace",
+                      "target": "self"
+                    },
+                    "cmp": ">",
+                    "right": 0,
+                    "then": [
+                      {
+                        "op": "cancel"
+                      }
+                    ],
+                    "else": []
+                  }
+                ]
+              }
+            ],
+            "else": []
+          }
+        ]
+      }
+    ],
+    "germany": [
+      {
+        "event": "rules",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "actions",
+            "branch": "land",
+            "value": 1
+          }
+        ]
+      },
+      {
+        "event": "income",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "idleRounds",
+              "target": "self"
+            },
+            "cmp": "<",
+            "right": 4,
+            "then": [
+              {
+                "op": "fee",
+                "target": "self",
+                "value": 2
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "turnStart",
+        "when": "before",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "give",
+            "target": "self",
+            "value": 16
+          },
+          {
+            "op": "math",
+            "left": {
+              "field": "round",
+              "target": "self"
+            },
+            "symbol": "mod",
+            "right": 2,
+            "dest": "轮次余数"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "轮次余数"
+            },
+            "cmp": "==",
+            "right": 0,
+            "then": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "idleRounds",
+                  "target": "self"
+                },
+                "cmp": "<",
+                "right": 4,
+                "then": [
+                  {
+                    "op": "math",
+                    "left": {
+                      "field": "lastIncome",
+                      "target": "self"
+                    },
+                    "symbol": "min",
+                    "right": 10,
+                    "dest": "战争狂热"
+                  }
+                ],
+                "else": [
+                  {
+                    "op": "math",
+                    "left": {
+                      "field": "lastIncome",
+                      "target": "self"
+                    },
+                    "symbol": "min",
+                    "right": 3,
+                    "dest": "战争狂热"
+                  }
+                ]
+              },
+              {
+                "op": "fee",
+                "target": "self",
+                "value": {
+                  "variable": "战争狂热"
+                }
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "kill",
+        "when": "after",
+        "scope": "enemy",
+        "blocks": [
+          {
+            "op": "mark",
+            "name": "战果",
+            "mode": "add",
+            "target": "self",
+            "value": 1
+          },
+          {
+            "op": "readMark",
+            "name": "战果",
+            "target": "self",
+            "dest": "战果"
+          },
+          {
+            "op": "readMark",
+            "name": "已获前进",
+            "target": "self",
+            "dest": "已获前进"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "战果"
+            },
+            "cmp": ">",
+            "right": {
+              "variable": "已获前进"
+            },
+            "then": [
+              {
+                "op": "takeCard",
+                "target": "self",
+                "zid": 2
+              },
+              {
+                "op": "mark",
+                "name": "已获前进",
+                "mode": "add",
+                "target": "self",
+                "value": 1
+              },
+              {
+                "op": "mark",
+                "name": "战果",
+                "mode": "set",
+                "target": "self",
+                "value": 0
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "remove",
+        "when": "after",
+        "scope": "enemy",
+        "blocks": [
+          {
+            "op": "mark",
+            "name": "战果",
+            "mode": "add",
+            "target": "self",
+            "value": 1
+          },
+          {
+            "op": "readMark",
+            "name": "战果",
+            "target": "self",
+            "dest": "战果"
+          },
+          {
+            "op": "readMark",
+            "name": "已获前进",
+            "target": "self",
+            "dest": "已获前进"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "战果"
+            },
+            "cmp": ">",
+            "right": {
+              "variable": "已获前进"
+            },
+            "then": [
+              {
+                "op": "takeCard",
+                "target": "self",
+                "zid": 2
+              },
+              {
+                "op": "mark",
+                "name": "已获前进",
+                "mode": "add",
+                "target": "self",
+                "value": 1
+              },
+              {
+                "op": "mark",
+                "name": "战果",
+                "mode": "set",
+                "target": "self",
+                "value": 0
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "capture",
+        "when": "after",
+        "scope": "enemy",
+        "blocks": [
+          {
+            "op": "readMark",
+            "name": "已获前进",
+            "target": "self",
+            "dest": "已获前进"
+          },
+          {
+            "op": "math",
+            "left": {
+              "variable": "已获前进"
+            },
+            "symbol": "sub",
+            "right": 3,
+            "dest": "剩余"
+          },
+          {
+            "op": "math",
+            "left": {
+              "variable": "剩余"
+            },
+            "symbol": "max",
+            "right": 0,
+            "dest": "剩余"
+          },
+          {
+            "op": "mark",
+            "name": "已获前进",
+            "mode": "set",
+            "target": "self",
+            "value": {
+              "variable": "剩余"
+            }
+          }
+        ]
+      },
+      {
+        "event": "move",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "uid",
+              "target": "unit"
+            },
+            "cmp": "==",
+            "right": 6,
+            "then": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "back",
+                  "target": "unit"
+                },
+                "cmp": "==",
+                "right": 1,
+                "then": [
+                  {
+                    "op": "readMark",
+                    "name": "潜艇增援",
+                    "target": "self",
+                    "dest": "潜艇增援"
+                  },
+                  {
+                    "op": "if",
+                    "left": {
+                      "variable": "潜艇增援"
+                    },
+                    "cmp": "==",
+                    "right": 1,
+                    "then": [
+                      {
+                        "op": "schedule",
+                        "target": "self",
+                        "timing": "currentEnd",
+                        "body": [
+                          {
+                            "op": "spawn",
+                            "target": "self",
+                            "uid": 6,
+                            "placement": "optional",
+                            "value": 1
+                          }
+                        ]
+                      }
+                    ],
+                    "else": []
+                  }
+                ],
+                "else": []
+              }
+            ],
+            "else": []
+          }
+        ]
+      }
+    ],
+    "soviet": [
+      {
+        "event": "income",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 2
+          }
+        ]
+      },
+      {
+        "event": "turnStart",
+        "when": "before",
+        "scope": "any",
+        "blocks": [
+          {
+            "op": "change",
+            "stat": "freeze",
+            "mode": "set",
+            "target": "self",
+            "value": {
+              "field": "oddRound",
+              "target": "self"
+            }
+          }
+        ]
+      },
+      {
+        "event": "loss",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "math",
+            "left": {
+              "field": "dead",
+              "target": "self"
+            },
+            "symbol": "mod",
+            "right": 5,
+            "dest": "余数"
+          },
+          {
+            "op": "if",
+            "left": {
+              "variable": "余数"
+            },
+            "cmp": "==",
+            "right": 0,
+            "then": [
+              {
+                "op": "change",
+                "stat": "reserves",
+                "mode": "add",
+                "target": "self",
+                "value": 1
+              }
+            ],
+            "else": []
+          }
+        ]
+      },
+      {
+        "event": "capture",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "randomCard",
+            "target": "self",
+            "pool": "deck",
+            "value": 1
+          },
+          {
+            "op": "if",
+            "left": {
+              "field": "lost",
+              "target": "self"
+            },
+            "cmp": "==",
+            "right": 3,
+            "then": [
+              {
+                "op": "give",
+                "target": "self",
+                "value": 19
+              }
+            ],
+            "else": []
+          },
+          {
+            "op": "if",
+            "left": {
+              "field": "lost",
+              "target": "self"
+            },
+            "cmp": "<",
+            "right": 4,
+            "then": [
+              {
+                "op": "upgrade",
+                "target": "self"
+              }
+            ],
+            "else": [
+              {
+                "op": "if",
+                "left": {
+                  "field": "lastLineSafe",
+                  "target": "self"
+                },
+                "cmp": "==",
+                "right": 1,
+                "then": [
+                  {
+                    "op": "upgrade",
+                    "target": "self"
+                  }
+                ],
+                "else": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "event": "defeat",
+        "when": "before",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "if",
+            "left": {
+              "field": "lastLineSafe",
+              "target": "self"
+            },
+            "cmp": "==",
+            "right": 1,
+            "then": [
+              {
+                "op": "cancel"
+              }
+            ],
+            "else": []
+          }
+        ]
+      }
+    ],
+    "usa": [
+      {
+        "event": "income",
+        "when": "after",
+        "scope": "self",
+        "blocks": [
+          {
+            "op": "fee",
+            "target": "self",
+            "value": 2
+          }
+        ]
+      },
+      {
+        "event": "turnStart",
+        "when": "after",
+        "scope": "any",
+        "blocks": [
+          {
+            "op": "give",
+            "target": "self",
+            "value": 20
+          }
+        ]
+      },
+      {
+        "event": "turnStart",
+        "when": "after",
+        "scope": "enemy",
+        "blocks": [
+          {
+            "op": "choose",
+            "target": "self",
+            "title": "美联储 · 选择本回合的政策",
+            "options": [
+              {
+                "label": "美联储的协助 ×2",
+                "body": [
+                  {
+                    "op": "offer",
+                    "target": "self",
+                    "zid": 21,
+                    "value": 2
+                  }
+                ]
+              },
+              {
+                "label": "美联储的制裁 ×2",
+                "body": [
+                  {
+                    "op": "offer",
+                    "target": "self",
+                    "zid": 22,
+                    "value": 2
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -109,6 +109,13 @@ class ParseMatrixTests(unittest.TestCase):
         self.assertEqual(parse_matrix("4"), {None: 4})
         self.assertEqual(parse_matrix(" 12 "), {None: 12})
 
+    def test_move_cost_limits(self) -> None:
+        self.assertEqual(parse_matrix("0."), {None: 0})
+        self.assertEqual(parse_matrix("0,o,9999."), {(-1, 0): 0, (1, 0): 9999})
+        for invalid in ["-1", "1.5", "10000"]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                parse_matrix(f"x,o,{invalid}.")
+
     def test_disabled(self) -> None:
         self.assertEqual(parse_matrix("x."), {})
         self.assertEqual(parse_matrix(""), {})

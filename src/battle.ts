@@ -1,6 +1,8 @@
 import './battle.css'
 import { BattleEvents } from './events'
 import { emblem } from './art'
+import { matrixRows } from './matrix'
+import spec from '../warflag/block-spec.json'
 import type {
   Action, BattleContext, CardDef, CountryDef, Death, Hook, Legal, Piece, Player, Side, Terrain, UnitDef, View,
 } from './types'
@@ -12,7 +14,8 @@ import type {
 const BRANCH: Record<UnitDef['branch'], string> = { land: '陆军', sea: '海军', air: '空军' }
 const MODE: Record<UnitDef['mode'], string> = { normal: '常规单位', tower: '防空塔', bomber: '轰炸机', transport: '运输舰' }
 const DEATH: Record<Death, string> = { kill: '击杀', remove: '消灭', destroy: '毁灭' }
-const EVENT: Record<string, string> = {
+const EVENT: Record<Hook['event'], string> = {
+  ...spec.events,
   deploy: '部署', move: '移动', auto: '自动攻击', attack: '主动攻击', ram: '移动攻击',
   kill: '被击杀', remove: '被消灭', destroy: '被毁灭', capture: '攻陷', defeat: '战败',
   play: '打出战术牌', turnStart: '回合开始', income: '获得费用', draw: '抽牌', turnEnd: '回合结束',
@@ -22,6 +25,13 @@ const PHASE: Record<View['phase'], string> = {
   lobby: '准备室', command: '指挥阶段', reaction: '反制窗口', finished: '对局结束', closed: '房间关闭',
 }
 const COLS = ['A', 'B', 'C', 'D', 'E']
+const BOARD_ROWS = 8
+const HOME_ROWS = 2
+
+function hookLabel(hook: Hook): string {
+  const timing = hook.event === 'rules' ? '' : hook.when === 'before' ? '前' : '后'
+  return `${EVENT[hook.event] ?? hook.event}${timing}`
+}
 
 /* ------------------------------------------------------------------ *
  * 小型 DOM 工具（全部使用 textContent，绝不拼接字符串为 HTML）
@@ -56,7 +66,7 @@ function img(src: string, cls: string): HTMLImageElement {
   return el
 }
 
-const isData = (src: string | undefined): src is string => !!src && /^data:image\/(png|jpeg|webp);base64,/i.test(src.trim())
+const isData = (src: string | undefined): src is string => !!src && /^data:image\/(png|jpeg|webp|svg\+xml);base64,/i.test(src.trim())
 
 function artOf(src: string | undefined, kind: Parameters<typeof emblem>[0], id = 0): string {
   return isData(src) ? src : emblem(kind, id)
@@ -75,54 +85,77 @@ const clampPiece = (list: Piece[], id: number) => list.find((p) => p.id === id)
  * 矩阵解析：步进 / 攻击 的方块字符网
  * ------------------------------------------------------------------ */
 
-type Cell = { off: boolean; origin: boolean; hit: boolean; cost: number }
-type Grid = { rows: number; cols: number; cells: Cell[][] }
-
-function parseGrid(text: string, attack: boolean): Grid | null {
-  if (!text) return null
-  const clean = text.trim().replace(/[.]\s*$/, '')
-  if (!clean) return null
-  const lines = clean.split(/\r?\n/).map((line) => line.split(',').map((t) => t.trim()))
-  while (lines.length && lines[lines.length - 1].every((t) => t === '')) lines.pop()
-  const rows = lines.length
-  if (!rows) return null
-  const cols = Math.max(...lines.map((line) => line.length))
-  const cells: Cell[][] = []
-  for (const line of lines) {
-    const row: Cell[] = []
-    for (let i = 0; i < cols; i += 1) {
-      const token = (line[i] ?? 'x').toLowerCase()
-      if (token === 'o') row.push({ off: false, origin: true, hit: false, cost: 0 })
-      else if (token === 'f') row.push({ off: false, origin: false, hit: true, cost: 1 })
-      else if (token === 'x' || token === '') row.push({ off: true, origin: false, hit: false, cost: 0 })
-      else {
-        const cost = Number(token)
-        if (!Number.isFinite(cost)) row.push({ off: true, origin: false, hit: false, cost: 0 })
-        else row.push({ off: false, origin: false, hit: attack, cost: attack ? 1 : cost })
-      }
-    }
-    cells.push(row)
-  }
-  return { rows, cols, cells }
-}
-
-function rotate(grid: Grid): Grid {
-  const cells = grid.cells.map((row) => row.slice()).reverse().map((row) => row.reverse())
-  return { rows: grid.rows, cols: grid.cols, cells }
-}
-
-function matrixView(grid: Grid, cls: string): HTMLElement {
-  const wrap = node('div', `bf-matrix ${cls}`)
-  wrap.style.gridTemplateColumns = `repeat(${grid.cols}, minmax(0, 1fr))`
-  for (const row of grid.cells) {
-    for (const cell of row) {
-      if (cell.off) wrap.append(node('i', 'bf-mx-off'))
-      else if (cell.origin) wrap.append(node('i', 'bf-mx-origin', 'o'))
-      else if (cell.hit) wrap.append(node('i', 'bf-mx-hit', 'f'))
-      else wrap.append(node('i', 'bf-mx-step', String(cell.cost)))
+function rangeRules(unit: UnitDef) {
+  const rules = { blast: 0, flak: 0 }
+  for (const hook of unit.hooks) {
+    if (hook.event !== 'rules' || hook.when !== 'after' || hook.scope !== 'unit') continue
+    for (const block of hook.blocks) {
+      if (block.op !== 'unitRule' || typeof block.value !== 'number') continue
+      if (block.rule === 'blast' || block.rule === 'flak') rules[block.rule] = Math.max(0, block.value)
     }
   }
-  return wrap
+  return {
+    blast: unit.mode === 'bomber' ? rules.blast : 0,
+    flak: unit.mode === 'tower' ? Math.min(rules.flak, BOARD_ROWS - 2 * HOME_ROWS) : 0,
+  }
+}
+
+function rangeMaps(unit: UnitDef, flip: boolean, rules = rangeRules(unit)): HTMLElement {
+  const maps = node('div', 'bf-matrices')
+  const tower = unit.mode === 'tower'
+  const bomber = unit.mode === 'bomber'
+  for (const attack of [false, true]) {
+    const box = node('div', 'bf-matrix-box')
+    const blast = attack && rules.blast > 0
+    const heading = blast ? '轰炸范围' : attack ? tower ? '拦截范围' : '攻击范围' : '移动范围与费用'
+    const caption = node('span', 'bf-meta', heading)
+    box.append(caption)
+    maps.append(box)
+    let rows = matrixRows(attack ? unit.attack : unit.movement)
+    if (blast) {
+      const diameter = 2 * rules.blast + 1
+      rows = Array.from({ length: Math.min(BOARD_ROWS, diameter) }, () => Array<string>(Math.min(COLS.length, diameter)).fill('f'))
+    }
+    if (tower && attack) {
+      rows = Array.from({ length: rules.flak + 1 + HOME_ROWS }, (_, i) => ['x', i === rules.flak ? 'o' : 'f', 'x'])
+    }
+    const global = !attack && rows.length === 1 && rows[0].length === 1 && /^\d+$/.test(rows[0][0])
+    if (global) {
+      caption.textContent = `全图${bomber ? '往返' : '移动'} · ${Number(rows[0][0])}费`
+      rows = Array.from({ length: BOARD_ROWS }, () => Array<string>(COLS.length).fill('all'))
+    }
+    const cells = rows.flat()
+    const width = rows[0]?.length ?? 0
+    const origin = global ? -1 : cells.includes('o') ? cells.indexOf('o') : Math.floor(cells.length / 2)
+    const ram = attack && !tower && unit.mode !== 'transport' && (unit.machine || cells[origin] === 'f')
+    if ((!attack && !unit.moves) || (!ram && !cells.some((t, i) => i !== origin && t !== 'x'))) {
+      box.append(node('span','bf-range-empty', attack ? '不可攻击' : '不可移动'))
+      continue
+    }
+    const grid = node('div', `bf-matrix bf-matrix-${attack ? 'attack' : 'move'}`)
+    grid.style.setProperty('--cols', String(width || 1))
+    grid.style.setProperty('--rows', String(rows.length || 1))
+    if (ram && !cells.length) cells.push('o')
+    const tiles = cells.map((token, i) => {
+      if (i === origin && !blast) return node('i', ram ? 'bf-mx-hit bf-mx-ram' : 'bf-mx-origin', ram ? '撞' : '◎')
+      if (token === 'x') return node('i', 'bf-mx-off')
+      if (token === 'f') return node('i', 'bf-mx-hit', '✕')
+      if (global) return node('i', 'bf-mx-step')
+      const value = String(Number(token))
+      const tile = node('i', 'bf-mx-step')
+      if (value.length > 2) {
+        // Let touch users read dense custom prices at the caption's full size.
+        const price = btn(value, () => { caption.textContent = `移动费用 · ${value}` }, 'bf-mx-long')
+        price.setAttribute('aria-label', `移动费用 ${value}`)
+        tile.append(price)
+      } else tile.textContent = value
+      tile.title = `${value}费`
+      return tile
+    })
+    grid.append(...(flip ? tiles.reverse() : tiles))
+    box.append(grid)
+  }
+  return maps
 }
 
 /* ------------------------------------------------------------------ *
@@ -130,6 +163,9 @@ function matrixView(grid: Grid, cls: string): HTMLElement {
  * ------------------------------------------------------------------ */
 
 interface Index {
+  decisions: Map<number, Extract<Legal, { type: 'decide' }>>
+  skills: Map<number, Extract<Legal, { type: 'skill' }>>
+  discards: Map<number, Extract<Legal, { type: 'discard' }>>
   moves: Map<number, Map<number, MoveL>>
   attacks: Map<number, Map<number, AttackL>>
   deploys: Map<number, Map<number, DeployL>>
@@ -152,6 +188,7 @@ class Battle {
   private frame: HTMLElement
   private headMeta: HTMLElement
   private boardWrap: HTMLElement
+  private flights = new Map<number, HTMLElement>()
   private stripsFoe: HTMLElement
   private stripsMine: HTMLElement
   private actionBar: HTMLElement
@@ -165,6 +202,8 @@ class Battle {
   private events: BattleEvents
   private tabs = node('div', 'bf-tabs')
   private reserves = node('section', 'bf-reserves')
+  private decision = node('section', 'bf-decision')
+  private choicePage = 0
   private foeHand = node('div', 'bf-foe-hand')
   private deck = node('div', 'bf-deck')
   private overlay = node('div', 'bf-overlay')
@@ -203,8 +242,8 @@ class Battle {
     deckArea.append(this.deck, this.info)
     intel.append(this.foeHand, deckArea)
     const boardArea = node('section', 'bf-boardarea')
-    this.seatFoe = node('div', 'bf-seat bf-seat-foe')
-    this.seatMine = node('div', 'bf-seat bf-seat-me')
+    this.seatFoe = btn('', () => this.showStatus(this.foeSide), 'bf-seat bf-seat-foe')
+    this.seatMine = btn('', () => this.showStatus(this.view.you), 'bf-seat bf-seat-me')
     this.stripsFoe = node('div', 'bf-strips bf-strips-foe')
     this.stripsMine = node('div', 'bf-strips bf-strips-mine')
     this.boardWrap = node('div', 'bf-boardwrap')
@@ -213,7 +252,8 @@ class Battle {
     this.actionBar.setAttribute('aria-live', 'polite')
     this.handTray = node('div', 'bf-tray bf-hand')
     this.deployTray = node('div', 'bf-tray bf-deploy')
-    this.reserves.append(this.tabs, this.handTray, this.deployTray)
+    this.decision.setAttribute('aria-labelledby', 'bf-decision-title')
+    this.reserves.append(this.decision, this.tabs, this.handTray, this.deployTray)
     this.floating.hidden = true
     this.floating.setAttribute('aria-label', '作战情报')
     this.frame.append(head, intel, boardArea, report, this.reserves, this.actionBar, this.floating, this.overlay)
@@ -242,7 +282,7 @@ class Battle {
         this.rows = rows
         this.page = 0
         this.renderTools()
-      }
+      } else if (this.view.decision) this.renderDecision()
     })
     this.ro.observe(this.reserves)
     this.ro.observe(this.frame)
@@ -251,6 +291,7 @@ class Battle {
 
   private static blankIndex(): Index {
     return {
+      decisions: new Map(), skills: new Map(), discards: new Map(),
       moves: new Map(), attacks: new Map(), deploys: new Map(),
       playAny: new Map(), playTargets: new Map(), counters: new Map(),
       passLegal: null, resignLegal: null,
@@ -265,6 +306,11 @@ class Battle {
 
   private unit(uid: number): UnitDef | undefined { return this.units.get(uid) }
   private card(zid: number): CardDef | undefined { return this.cards.get(zid) }
+  private cardPrice(card: CardDef): number { return this.view.prices?.[card.zid] ?? card.cost }
+  private deployPrice(unit: UnitDef): number {
+    const deploys = this.idx.deploys.get(unit.uid)
+    return deploys?.size ? Math.min(...[...deploys.values()].map(l => l.cost)) : unit.cost
+  }
   private countryOf(side: Side): CountryDef | undefined {
     const player = this.view.players[side]
     return player?.cid === null || player?.cid === undefined ? undefined : this.countries.get(player.cid)
@@ -280,7 +326,7 @@ class Battle {
     if (zone < 0) return 'land'
     const country = this.countryOf(zone as Side) ?? this.countryOf(this.view.you)
     const fallback: Terrain[] = ['land', 'sea', 'land', 'sea', 'land']
-    return country?.lines[x] ?? fallback[x] ?? 'land'
+    return this.view.players[zone as Side]?.lines?.[x] ?? country?.lines[x] ?? fallback[x] ?? 'land'
   }
 
   private lostSet(side: Side): Set<number> {
@@ -290,7 +336,10 @@ class Battle {
   private index(): Index {
     const index = Battle.blankIndex()
     for (const legal of this.view.legal) {
-      if (legal.type === 'move') {
+      if (legal.type === 'decide') index.decisions.set(legal.index, legal)
+      else if (legal.type === 'skill') index.skills.set(legal.id, legal)
+      else if (legal.type === 'discard') index.discards.set(legal.zid, legal)
+      else if (legal.type === 'move') {
         if (!index.moves.has(legal.id)) index.moves.set(legal.id, new Map())
         index.moves.get(legal.id)!.set(legal.pos, legal)
       } else if (legal.type === 'attack') {
@@ -319,22 +368,77 @@ class Battle {
   /* ------------------------------ 生命周期 ------------------------------ */
 
   update(view: View) {
-    if (view.turn !== this.view.turn || view.phase !== this.view.phase) {
+    // A decision can start or chain into another without changing turn or phase.
+    const newDecision = view.decision?.side !== this.view.decision?.side || (view.decision && view.rev !== this.view.rev)
+    if (view.turn !== this.view.turn || view.phase !== this.view.phase || newDecision) {
       this.sel = null
       this.closeDock()
+      this.decision.replaceChildren()
       for (const dialog of this.dialogs) dialog.close()
       this.page = 0
+      this.choicePage = 0
       this.tab = view.phase === 'reaction' || view.active !== view.you ? 'hand' : 'units'
     }
     this.events.update(view)
+    const previous = this.view
     this.view = view
     const sel = this.sel
     if (sel?.kind === 'unit' && !clampPiece(view.pieces, sel.id)) this.sel = null
     if (sel?.kind === 'hand' && !view.hand.includes(sel.zid)) this.sel = null
     this.render()
+    this.animateMoves(previous)
+    if (!this.floating.hidden) this.floatDetails()
+  }
+
+  // Keep the overlay outside the rebuilt cells: send() and polling can both
+  // cause a render before the animation has reached its destination.
+  private animateMoves(previous: View) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const last = this.view.lastMove
+    const waypoint = last && last.seq !== previous.lastMove?.seq ? last : null
+    const area = this.boardWrap.parentElement!
+    const rect = (pos: number) => area.querySelector(`[data-pos="${pos}"]`)?.getBoundingClientRect()
+    for (const before of previous.pieces) {
+      const after = clampPiece(this.view.pieces, before.id)
+      const target = waypoint?.id === before.id ? waypoint.pos : after?.pos
+      if (target === undefined || target === before.pos || (before.carrier !== null && after?.carrier != null)) continue
+      const from = rect(before.pos), to = rect(target)
+      if (!from || !to) continue
+      const bounds = area.getBoundingClientRect()
+      const dx = to.left - from.left + (to.width - from.width) / 2
+      const dy = to.top - from.top + (to.height - from.height) / 2
+      const ghost = this.pieceChip(before, 'bf-flight')
+      ghost.classList.remove('bf-in-transit')
+      ghost.removeAttribute('data-piece')
+      ghost.setAttribute('aria-hidden', 'true')
+      Object.assign(ghost.style, {
+        left: `${from.left - bounds.left + 3}px`, top: `${from.top - bounds.top + 3}px`,
+        width: `${from.width - 6}px`, height: `${from.height - 6}px`,
+      })
+      this.flights.get(before.id)?.remove()
+      this.flights.set(before.id, ghost)
+      area.append(ghost)
+      const chip = () => area.querySelector(`[data-piece="${before.id}"]`)
+      chip()?.classList.add('bf-in-transit')
+      const home = { transform: 'translate(0,0)' }
+      const away = { transform: `translate(${dx}px,${dy}px) scale(${(to.width - 6)/(from.width - 6)},${(to.height - 6)/(from.height - 6)})` }
+      const returns = after?.pos === before.pos
+      const frames: Keyframe[] = returns ? [home, away, home] : [home, away]
+      if (!after || after.carrier !== null) frames.push({ transform: `${away.transform} scale(.35)`, opacity: 0 })
+      const duration = Math.min(450, 200 + Math.hypot(dx, dy) * .55) * (returns ? 1.8 : 1)
+      const motion = ghost.animate(frames, { duration, easing: 'ease-in-out' })
+      motion.onfinish = motion.oncancel = () => {
+        ghost.remove()
+        if (this.flights.get(before.id) !== ghost) return
+        this.flights.delete(before.id)
+        chip()?.classList.remove('bf-in-transit')
+      }
+    }
   }
 
   destroy() {
+    for (const ghost of this.flights.values()) ghost.getAnimations().forEach(motion => motion.cancel())
+    this.flights.clear()
     document.removeEventListener('keydown', this.onKey)
     this.events.destroy()
     this.ro?.disconnect()
@@ -478,12 +582,13 @@ class Battle {
 
   private renderHead() {
     this.headMeta.replaceChildren()
-    const whose = this.view.phase === 'command'
-      ? (this.view.active === this.view.you ? '你的回合' : '对方回合')
-      : PHASE[this.view.phase]
+    const { decision, active, you, phase } = this.view
+    const acting = (decision?.side ?? active) === you
+    const whose = decision ? (acting ? '请你选择' : '对方选择中')
+      : phase === 'command' ? (acting ? '你的回合' : '对方回合') : PHASE[phase]
     this.headMeta.append(
       node('span', 'bf-chip bf-chip-turn', `第 ${this.view.turn} 回合`),
-      node('span', `bf-chip${this.view.active === this.view.you ? ' bf-chip-live' : ''}`, whose),
+      node('span', `bf-chip${acting ? ' bf-chip-live' : ''}`, whose),
     )
     const count = this.foe?.handCount ?? 0
     const fan = node('div', 'bf-fan')
@@ -510,38 +615,42 @@ class Battle {
     seat.classList.toggle('bf-seat-me', isMe)
     seat.classList.toggle('bf-seat-foe', !isMe)
 
-    const head = node('div', 'bf-seat-head')
+    const status = player?.status?.length ?? 0
+    seat.title = `查看${isMe ? '己方' : '对方'}状态`
+    seat.setAttribute('aria-haspopup', 'dialog')
+    const head = node('span', 'bf-seat-head')
 
-    const portrait = node('div', 'bf-portrait')
+    const portrait = node('span', 'bf-portrait')
     portrait.append(img(artOf(country?.icon, 'flag', country?.cid ?? side), 'bf-portrait-img'))
-    const vitals = node('div', 'bf-vitals')
-    const nameRow = node('div', 'bf-name-row')
+    const vitals = node('span', 'bf-vitals')
+    const nameRow = node('span', 'bf-name-row')
     nameRow.append(node('strong', 'bf-name', player?.name || (isMe ? '你' : '对手')))
     if (this.view.online[side]) nameRow.append(node('span', 'bf-online', '在线'))
     else nameRow.append(node('span', 'bf-online bf-offline', '离线'))
     const active = this.view.phase === 'reaction' ? this.view.pending?.side === side
-      : this.view.phase === 'command' && this.view.active === side
+      : this.view.phase === 'command' && (this.view.decision?.side ?? this.view.active) === side
     seat.classList.toggle('bf-seat-active', active)
     if (active) {
       nameRow.append(node('span', 'bf-active-tag', '行动中'))
     }
+    nameRow.append(node('span', `bf-status-link${status ? ' bf-has-status' : ''}`, status ? `状态 ${status}` : '状态 ›'))
     vitals.append(nameRow, node('span', 'bf-country', country?.name || '未选择国家'))
 
-    const fee = node('div', 'bf-fee')
+    const fee = node('span', 'bf-fee')
     fee.append(node('span', 'bf-fee-num', String(player?.fee ?? 0)), node('span', 'bf-fee-cap', '费用'))
     if ((player?.free ?? 0) > 0) fee.append(node('span', 'bf-free', `免费×${player?.free}`))
 
     const lost = this.lostSet(side)
-    const pips = node('div', 'bf-pips')
+    const pips = node('span', 'bf-pips')
     pips.title = '被攻陷战线'
     for (let i = 0; i < 4; i += 1) {
       const pip = node('i', `bf-pip${i < lost.size ? ' bf-pip-hit' : ''}`)
       pips.append(pip)
     }
-    const lostWrap = node('div', 'bf-lostcount')
+    const lostWrap = node('span', 'bf-lostcount')
     lostWrap.append(node('span', 'bf-meta', '战败度'), pips)
 
-    const right = node('div', 'bf-seat-right')
+    const right = node('span', 'bf-seat-right')
     right.append(fee, lostWrap)
     if (!isMe) {
       const count = player?.handCount ?? 0
@@ -553,6 +662,30 @@ class Battle {
     else right.append(node('span', 'bf-mobile', `牌堆 ${this.view.deckCount}`))
     head.append(portrait, vitals, right)
     seat.append(head)
+  }
+
+  private showStatus(side: Side) {
+    const player = this.view.players[side]
+    const country = this.countryOf(side)
+    if (!player) return
+    this.openDialog(`${side === this.view.you ? '己方' : '对方'}状态 · ${player.name}`, body => {
+      const banner = node('div', 'bf-info-banner')
+      banner.append(img(artOf(country?.icon, 'flag', country?.cid ?? side), 'bf-info-img'), node('h3', '', country?.name))
+      const stats = node('div', 'bf-stats')
+      stats.append(this.stat('当前费用', String(player.fee)), this.stat('免费部署', `${player.free} 次`))
+      const lines = node('div', 'bf-flags')
+      for (let i = 0; i < COLS.length; ++i) {
+        const x = this.view.you === 0 ? i : 4 - i
+        const terrain = this.terrainFor(x, side) === 'sea' ? '海' : '陆'
+        const lost = player.lost.includes(x)
+        lines.append(node('span', `bf-tag${lost ? ' bf-tag-foe' : ''}`, `${COLS[x]} · ${terrain}${lost ? ' 已陷落' : ''}`))
+      }
+      body.append(banner, stats, lines, node('h3', '', '当前效果'))
+      if (player.status?.length) {
+        for (const effect of player.status) body.append(node('p', 'bf-effect', effect))
+      } else body.append(node('p', 'bf-hint', '暂无额外效果'))
+      if (country?.description) body.append(node('h3', '', '国家特性'), node('p', 'bf-desc', country.description))
+    })
   }
 
   /** Only the two airfield slots sit outside the map. */
@@ -575,15 +708,10 @@ class Battle {
     for (let column = 0; column < 5; column++) {
       const x = this.view.you === 0 ? column : 4 - column
       const pos = 44 + 5 * side + x
-      const occupied = this.piecesAt(pos).length > 0
-      if (!occupied && (this.terrainFor(x, side) !== 'land' || this.lostSet(side).has(x))) continue
+      if (!this.piecesAt(pos).length && !this.selectedDeployAt(pos)) continue
       const box = node('div', 'bf-towerslot')
       box.style.gridColumn = String(column + 1)
       this.fillSlot(box, pos, 'tower')
-      if (!occupied && !this.selectedDeployAt(pos)) {
-        box.tabIndex = -1
-        box.setAttribute('aria-hidden','true')
-      }
       towers.append(box)
     }
     return towers
@@ -596,14 +724,18 @@ class Battle {
       const targets = this.idx.playTargets.get(this.sel.zid)
       if (pieces.some(p => targets?.has(p.id))) host.classList.add('bf-slot-deploy')
     }
-    if (this.sel?.kind === 'unit' && this.idx.moves.get(this.sel.id)?.has(pos)) {
-      host.classList.add('bf-slot-deploy')
+    if (this.sel?.kind === 'unit') {
+      if (this.idx.moves.get(this.sel.id)?.has(pos)) host.classList.add('bf-slot-deploy')
+      const attacks = this.idx.attacks.get(this.sel.id)
+      if (pieces.some(p => attacks?.has(p.id))) host.classList.add('bf-can-hit')
     }
     host.classList.toggle('bf-slot-filled', pieces.length > 0)
     if (pieces.length) {
       for (const piece of pieces) host.append(this.pieceChip(piece, 'bf-chip-slot'))
-    } else {
+    } else if (kind === 'air') {
       host.append(img(emblem(kind, 0), 'bf-slot-ghost'))
+    } else {
+      host.append(node('span', 'bf-tower-add', '+'))
     }
     const deploy = this.selectedDeployAt(pos)
     if (deploy) {
@@ -652,6 +784,7 @@ class Battle {
     const side = piece.side
     const chip = node('div', `bf-piece bf-piece-${side === this.view.you ? 'me' : 'foe'}${extra ? ` ${extra}` : ''}`)
     chip.dataset.piece = String(piece.id)
+    if (this.flights.has(piece.id)) chip.classList.add('bf-in-transit')
     this.preview(chip, { kind: 'unit', id: piece.id })
     // 点击棋子应交给所在格处理（既可选择，也能在部署/移动时落到该格）
     chip.addEventListener('click', (event) => { event.stopPropagation(); this.cellClick(piece.pos) })
@@ -662,7 +795,9 @@ class Battle {
     const meta = node('span', 'bf-piece-meta', unit ? `${BRANCH[unit.branch]} · ${this.costLabel(unit.cost)}` : '未知单位')
     labels.append(meta)
     chip.append(icon, labels)
-    if (unit && unit.moves > 0 && piece.moved >= unit.moves) chip.append(node('i', 'bf-dot bf-dot-dim', '动'))
+    const limit = piece.moveLimit ?? unit?.moves ?? 0
+    if (piece.resting) chip.append(node('i', 'bf-dot bf-dot-rest', '休'))
+    else if (limit > 0 && piece.moved >= limit) chip.append(node('i', 'bf-dot bf-dot-dim', '动'))
     if (piece.attacked) chip.append(node('i', 'bf-dot bf-dot-att', '攻'))
     if (piece.hiddenUntil >= this.view.turn) chip.append(node('i', 'bf-dot bf-dot-hide', '隐'))
     if (this.sel?.kind === 'unit' && this.sel.id === piece.id) chip.classList.add('bf-piece-sel')
@@ -765,12 +900,78 @@ class Battle {
     el.onpointerleave = () => { this.hover = null; this.renderInfo() }
   }
 
+  // Replace orders, not the board, so positions, status, exit and resign stay accessible.
+  private renderDecision() {
+    const { decision, you } = this.view
+    if (!decision) return
+    const { title, side, options } = decision
+    const mine = side === you
+    const first = !this.decision.childElementCount
+    const focus = this.decision.contains(document.activeElement) ? document.activeElement?.getAttribute('data-key') : null
+    const head = node('header', 'bf-choice-head')
+    const heading = node('h2', '', title)
+    heading.id = 'bf-decision-title'
+    heading.tabIndex = -1
+    heading.dataset.key = 'heading'
+    head.append(heading)
+    const list = node('div', 'bf-options')
+    this.decision.replaceChildren(head, list)
+    if (!mine) {
+      list.append(node('p', 'bf-waiting', '等待对方选择…'))
+      return
+    }
+    const nav = node('div', 'bf-choice-nav')
+    const turn = (by: number) => { this.choicePage += by; this.renderDecision() }
+    const prev = btn('‹', () => turn(-1), 'bf-page'), next = btn('›', () => turn(1), 'bf-page')
+    prev.dataset.key = 'prev'; next.dataset.key = 'next'
+    prev.setAttribute('aria-label', '上一页选项'); next.setAttribute('aria-label', '下一页选项')
+    const count = node('small')
+    count.setAttribute('aria-live', 'polite')
+    nav.append(prev, count, next)
+    head.append(nav)
+
+    // Compact coordinates (e.g. all 40 air-drop cells) fit five across on phones.
+    const compact = options.every(label => label.length <= 3)
+    const columns = Math.max(1, Math.min(compact ? 5 : 3, Math.floor(list.clientWidth / (compact ? 54 : 145)), options.length))
+    const capacity = columns * Math.max(1, Math.floor((list.clientHeight + 5) / 48))
+    const pages = Math.max(1, Math.ceil(options.length / capacity))
+    this.choicePage = (this.choicePage + pages) % pages
+    nav.hidden = pages === 1
+    count.textContent = `${this.choicePage + 1}/${pages}`
+    list.style.setProperty('--cols', String(columns))
+    const start = this.choicePage * capacity
+    options.slice(start, start + capacity).forEach((label, offset) => {
+      const index = start + offset
+      const legal = this.idx.decisions.get(index)
+      const option = btn(label, () => { if (legal) this.sendLegal(legal) }, 'bf-option')
+      option.disabled = !legal
+      option.dataset.key = String(index)
+      option.title = label
+      list.append(option)
+    })
+    if (first || focus) {
+      const target = focus ? this.decision.querySelector<HTMLElement>(`[data-key="${focus}"]`) : null
+      const nextFocus = target && target.offsetWidth ? target : heading
+      nextFocus.focus({ preventScroll: true })
+    }
+  }
+
   private renderTools() {
+    this.decision.hidden = !this.view.decision
+    this.tabs.hidden = !!this.view.decision
+    if (this.view.decision) {
+      this.handTray.hidden = this.deployTray.hidden = true
+      this.renderDecision()
+      return
+    }
+    this.decision.replaceChildren()
     const hand = this.tab === 'hand'
     const tray = hand ? this.handTray : this.deployTray
     this.handTray.hidden = !hand
     this.deployTray.hidden = hand
-    const ids = hand ? [...this.view.hand] : [...this.idx.deploys.keys()]
+    const counts = new Map<number, number>()
+    if (hand) for (const zid of this.view.hand) counts.set(zid, (counts.get(zid) ?? 0) + 1)
+    const ids = hand ? [...counts.keys()] : [...this.idx.deploys.keys()]
     if (hand && this.view.phase === 'reaction') {
       ids.sort((a,b) => Number(this.idx.counters.has(b)) - Number(this.idx.counters.has(a)))
     }
@@ -815,13 +1016,15 @@ class Battle {
       this.preview(chip, choice)
       if (card) {
         chip.dataset.zid = String(id)
-        if (!this.idx.playAny.has(id) && !this.idx.playTargets.has(id) && !this.idx.counters.has(id)) chip.classList.add('bf-inactive')
+        if (!this.idx.playAny.has(id) && !this.idx.playTargets.has(id) && !this.idx.counters.has(id) && !this.idx.discards.has(id)) chip.classList.add('bf-inactive')
         chip.append(img(artOf(card.art, 'card', id), 'bf-card-img'))
+        const count = counts.get(id)!
+        if (count > 1) chip.append(node('span', 'bf-card-count', `×${count}`))
       } else if (unit) {
         chip.dataset.uid = String(id)
         chip.append(img(artOf(unit.icon, branchEmblem(unit), id), 'bf-unitcard-img'))
       }
-      const cost = card ? card.cost : Math.min(...[...this.idx.deploys.get(id)!.values()].map(l=>l.cost))
+      const cost = card ? this.cardPrice(card) : unit ? this.deployPrice(unit) : 0
       const name = card?.name ?? unit?.name ?? String(id)
       chip.append(node('strong', '', name), node('span', 'bf-price', this.costLabel(cost)))
       chip.title = name
@@ -832,11 +1035,12 @@ class Battle {
   private details(choice: Sel) {
     if (choice?.kind === 'unit') {
       const piece = clampPiece(this.view.pieces, choice.id)
-      if (piece) return this.unitPanel(piece)
+      const unit = piece && this.pieceUnit(piece)
+      if (unit) return this.unitPanel(unit, piece)
     }
     if (choice?.kind === 'deploy') {
       const unit = this.unit(choice.uid)
-      if (unit) return this.unitDefPanel(unit, null)
+      if (unit) return this.unitPanel(unit)
     }
     if (choice?.kind === 'hand') return this.cardPanel(choice.zid, this.card(choice.zid))
     return this.legendPanel()
@@ -896,9 +1100,12 @@ class Battle {
     const unit = choice.kind === 'deploy' ? this.unit(choice.uid) : piece && this.pieceUnit(piece)
     const card = choice.kind === 'hand' ? this.card(choice.zid) : undefined
     const title = unit?.name ?? card?.name ?? ''
-    const line = unit ? `${BRANCH[unit.branch]}  /  ${MODE[unit.mode]}  ·  移动 ${unit.moves} 次` : card?.counter ? '反制战术' : '战术指令'
-    this.info.append(node('div', 'bf-sector', line), node('strong', '', `${title}  ·  ${this.costLabel(unit?.cost ?? card?.cost ?? 0)}`),
-      node('p', '', unit?.description || card?.description || '选择后点击「属性」查看详情'))
+    const movement = piece?.resting ? '休养中' : `移动 ${piece?.moveLimit ?? unit?.moves} 次`
+    const line = unit ? `${BRANCH[unit.branch]}  /  ${MODE[unit.mode]}  ·  ${movement}` : card?.counter ? '反制战术' : '战术指令'
+    const price = card ? this.cardPrice(card) : piece && unit ? unit.cost : unit ? this.deployPrice(unit) : 0
+    this.info.append(node('div', 'bf-sector', line), node('strong', '', `${title}  ·  ${this.costLabel(price)}`))
+    if (unit) this.info.append(rangeMaps(unit, !!piece && piece.side !== this.view.you))
+    this.info.append(node('p', '', unit?.description || card?.description || '选择后点击「属性」查看详情'))
   }
 
   private legendPanel(): HTMLElement {
@@ -918,63 +1125,60 @@ class Battle {
     return wrap
   }
 
-  private unitPanel(piece: Piece): HTMLElement {
-    const unit = this.pieceUnit(piece)
-    if (!unit) return node('p', 'bf-hint', '未知单位。')
+  private unitPanel(unit: UnitDef, piece?: Piece): HTMLElement {
     const wrap = node('div', 'bf-info')
     const banner = node('div', 'bf-info-banner')
-    banner.append(img(artOf(unit.icon, branchEmblem(unit), piece.uid), 'bf-info-img'))
+    banner.append(img(artOf(unit.icon, branchEmblem(unit), unit.uid), 'bf-info-img'))
     const title = node('div', 'bf-info-title')
-    title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
+    const flip = !!piece && piece.side !== this.view.you
+    const position = piece ? `${flip ? '敌方' : '己方'} · ${this.posLabel(piece.pos)}` : '待部署'
+    title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${position} · ${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
     banner.append(title)
     wrap.append(banner)
 
-    if (piece.side !== this.view.you) wrap.append(node('p', 'bf-tag bf-tag-foe', '敌方单位'))
-
+    const tower = unit.mode === 'tower', ship = unit.mode === 'transport'
+    const names = (ids: number[]) => ids.map(id => this.unit(id)?.name ?? `单位${id}`).join(' / ')
+    const cargo = piece ? this.view.pieces.filter(p => p.carrier === piece.id) : []
+    const limit = piece?.moveLimit ?? unit.moves
     const stats = node('div', 'bf-stats')
     stats.append(
-      this.stat('部署费用', this.costLabel(unit.cost)),
-      this.stat('移动次数', String(unit.moves)),
-      this.stat('攻击类型', DEATH[unit.damage]),
-      this.stat('可攻击单位', unit.targets.length ? unit.targets.join(' / ') : '任意敌方'),
+      this.stat('部署费用', this.costLabel(piece ? unit.cost : this.deployPrice(unit))),
+      this.stat(piece ? '本回合移动' : '每回合移动', `${limit} 次`),
+      this.stat(ship ? '载员容量' : '攻击类型', ship ? `${cargo.length} / ${unit.capacity}` : tower ? '自动毁灭' : DEATH[unit.damage]),
+      this.stat(ship ? '可搭载' : '可攻击单位', ship ? names(unit.cargo) || '常规陆军' : tower ? '敌方空军' : names(unit.targets) || '任意敌方'),
     )
-    if (unit.mode === 'transport') stats.append(this.stat('载客容量', String(unit.capacity)))
     wrap.append(stats)
 
     const flags = node('div', 'bf-flags')
+    if (unit.country != null) flags.append(node('span', 'bf-tag bf-tag-gold', `${this.countries.get(unit.country)?.name ?? '国家'}专属`))
     if (unit.cross) flags.append(node('span', 'bf-tag', '跨战线'))
     if (unit.machine) flags.append(node('span', 'bf-tag', '机械单位'))
     if (unit.capture) flags.append(node('span', 'bf-tag bf-tag-gold', '可攻陷'))
-    if (unit.mode === 'tower') flags.append(node('span', 'bf-tag', '防空塔模式'))
-    if (unit.mode === 'bomber') flags.append(node('span', 'bf-tag', '轰炸机'))
-    if (unit.mode === 'transport') flags.append(node('span', 'bf-tag', '运输舰'))
+    if (piece) {
+      const movesLeft = piece.resting || (piece.moveLimit == null && piece.attacked) ? 0 : Math.max(0, limit - piece.moved)
+      if (piece.resting) flags.append(node('span', 'bf-tag bf-tag-foe', '休养中，不能移动'))
+      flags.append(node('span', `bf-tag${movesLeft ? '' : ' bf-tag-dim'}`, `剩余移动 ${movesLeft} 次`))
+      if (piece.attacked) flags.append(node('span', 'bf-tag', '已主动攻击'))
+      if (piece.moved) flags.append(node('span', 'bf-tag', `已移动 ${piece.moved} 次`))
+      if (piece.hiddenUntil >= this.view.turn) flags.append(node('span', 'bf-tag bf-tag-gold', `隐匿至第 ${piece.hiddenUntil} 回合`))
+      if (piece.carrier !== null) flags.append(node('span', 'bf-tag', '乘载中'))
+    }
     if (flags.childNodes.length) wrap.append(flags)
-
-    // 矩阵：以观察者视角（敌方单位旋转 180°）
-    const flip = piece.side !== this.view.you
-    const moveGrid = parseGrid(unit.movement, false)
-    const attackGrid = parseGrid(unit.attack, true)
-    const matrices = node('div', 'bf-matrices')
-    if (moveGrid) {
-      const box = node('div', 'bf-matrix-box')
-      box.append(node('span', 'bf-meta', '移动范围与费用'), matrixView(flip ? rotate(moveGrid) : moveGrid, 'bf-matrix-move'))
-      matrices.append(box)
+    const rules = rangeRules(unit)
+    const maps = rangeMaps(unit, flip, rules)
+    wrap.append(maps)
+    const legend = tower ? `自动拦截进入同列本方两格${rules.flak ? `及前方 ${rules.flak} 格` : ''}的敌机。`
+      : rules.blast ? `选择任意格为中心，毁灭半径 ${rules.blast} 格的方形范围内的敌我单位。`
+      : unit.mode === 'bomber' ? '飞往敌军所在格进行移动攻击，往返只付一次费用。'
+      : `◎ 自身 · 数字为移动费用（0 免费）${ship ? '' : ' · ✕ 攻击格'}${maps.querySelector('.bf-mx-ram') ? ' · 撞 移动攻击' : ''}`
+    wrap.append(node('p', 'bf-hint', `${flip ? '↓ 敌方朝向' : '↑ 己方朝向'}　${legend}`))
+    if (!piece) {
+      const hint = tower ? '点己方陆地战线与前线交界处的「+」部署。'
+        : unit.branch === 'air' ? '点击己方机场的高亮格部署。'
+          : '点击高亮格部署。「前推」会向前推友军；「登舰」表示部署到运输舰内。'
+      wrap.append(node('p', 'bf-hint', hint))
     }
-    if (attackGrid) {
-      const box = node('div', 'bf-matrix-box')
-      box.append(node('span', 'bf-meta', '攻击范围'), matrixView(flip ? rotate(attackGrid) : attackGrid, 'bf-matrix-attack'))
-      matrices.append(box)
-    }
-
-    const state = node('div', 'bf-flags')
-    const movesLeft = piece.attacked ? 0 : Math.max(0, unit.moves - piece.moved)
-    state.append(node('span', `bf-tag${movesLeft ? '' : ' bf-tag-dim'}`, `本回合可移动 ${movesLeft} 次`))
-    state.append(node('span', `bf-tag${piece.attacked ? ' bf-tag-dim' : ''}`, piece.attacked ? '本回合已攻击' : '本回合未攻击'))
-    if (piece.hiddenUntil >= this.view.turn) state.append(node('span', 'bf-tag bf-tag-gold', '隐匿中'))
-    if (piece.carrier !== null) state.append(node('span', 'bf-tag', '乘载中'))
-    wrap.append(state)
-
-    const cargo = this.view.pieces.filter((p) => p.carrier === piece.id)
+    if (unit.branch === 'air' && unit.mode === 'normal') wrap.append(node('p','bf-hint','从机场起飞可免费降落在本方战线或前线的空格。'))
     if (cargo.length) {
       const box = node('div', 'bf-cargo-box')
       box.append(node('span', 'bf-meta', '搭载单位'))
@@ -989,40 +1193,25 @@ class Battle {
     }
 
     if (unit.hooks.length) {
-      wrap.append(node('span', 'bf-meta', '触发效果'))
+      wrap.append(node('span', 'bf-meta', '单位效果'))
       const hooks = node('div', 'bf-hooks')
-      for (const hook of unit.hooks) hooks.append(node('span', 'bf-tag', `${EVENT[hook.event] ?? hook.event}${hook.when === 'before' ? '前' : '后'} · ${SCOPE[hook.scope]}`))
+      for (const hook of unit.hooks) hooks.append(node('span', 'bf-tag', `${hookLabel(hook)} · ${SCOPE[hook.scope]}`))
       wrap.append(hooks)
     }
 
     if (unit.description) wrap.append(node('p', 'bf-desc', unit.description))
 
     // 行动提示
-    if (piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command') {
+    if (piece && piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command' && !this.view.decision) {
       const moves = this.idx.moves.get(piece.id)
       const attacks = this.idx.attacks.get(piece.id)
       const hint = node('div', 'bf-actions')
-      hint.append(node('span', 'bf-hint', moves?.size || attacks?.size
-        ? `可移动 ${moves?.size ?? 0} 处 · 可攻击 ${attacks?.size ?? 0} 个目标`
+      const skill = this.idx.skills.has(piece.id)
+      hint.append(node('span', 'bf-hint', moves?.size || attacks?.size || skill
+        ? `可移动 ${moves?.size ?? 0} 处 · 可攻击 ${attacks?.size ?? 0} 个目标${skill ? ' · 可免费前进' : ''}`
         : '该单位本回合已无法行动（或不在攻击范围）'))
       wrap.append(hint)
     }
-    if (matrices.childNodes.length) wrap.append(matrices)
-    return wrap
-  }
-
-  private unitDefPanel(unit: UnitDef, piece: Piece | null): HTMLElement {
-    const wrap = node('div', 'bf-info')
-    const banner = node('div', 'bf-info-banner')
-    banner.append(img(artOf(unit.icon, branchEmblem(unit), unit.uid), 'bf-info-img'))
-    const title = node('div', 'bf-info-title')
-    title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
-    banner.append(title)
-    const hint = unit.mode === 'tower' ? '点己方陆地战线与前线交界处的高亮塔位部署。'
-      : unit.branch === 'air' ? '点击己方机场的高亮格部署。'
-        : '点击高亮格部署。「前推」会向前推友军；「登舰」表示部署到运输舰内。'
-    wrap.append(banner, node('p', 'bf-desc', unit.description), node('p', 'bf-hint', hint))
-    if (piece) wrap.append(node('p', 'bf-meta', `位于 ${this.posLabel(piece.pos)}`))
     return wrap
   }
 
@@ -1031,15 +1220,17 @@ class Battle {
     const banner = node('div', 'bf-info-banner')
     banner.append(img(artOf(card?.art, 'card', zid), 'bf-info-img bf-info-img-card'))
     const title = node('div', 'bf-info-title')
-    title.append(node('h3', '', card?.name ?? `战术牌${zid}`), node('span', 'bf-meta', card ? this.costLabel(card.cost) : ''))
+    title.append(node('h3', '', card?.name ?? `战术牌${zid}`), node('span', 'bf-meta', card ? this.costLabel(this.cardPrice(card)) : ''))
     banner.append(title)
     wrap.append(banner)
     if (!card) { wrap.append(node('p', 'bf-hint', '未知战术牌。')); return wrap }
     const flags = node('div', 'bf-flags')
-    flags.append(node('span', 'bf-tag', `牌堆数量 ${card.copies}`))
+    flags.append(node('span', 'bf-tag bf-tag-gold', `手中 ${this.view.hand.filter(id => id === zid).length} 张`),
+      node('span', 'bf-tag', card.copies ? `牌堆初始 ${card.copies} 张` : '不入牌堆'))
     if (card.counter) flags.append(node('span', 'bf-tag bf-tag-gold', '可反制'))
-    if (card.country !== null) flags.append(node('span', 'bf-tag', '国家专属'))
+    if (card.country !== null) flags.append(node('span', 'bf-tag', `${this.countries.get(card.country)?.name ?? '国家'}专属`))
     flags.append(node('span', 'bf-tag', `目标：${{ none: '无需目标', friend: '己方单位', enemy: '敌方单位', any: '任意单位' }[card.target]}`))
+    for (const label of new Set(card.hooks.map(hookLabel))) flags.append(node('span', 'bf-tag', label))
     wrap.append(flags)
     if (card.description) wrap.append(node('p', 'bf-desc', card.description))
 
@@ -1057,25 +1248,37 @@ class Battle {
   }
 
   private renderActions() {
-    const { phase, active, you, pending } = this.view
+    const { phase, active, you, pending, decision } = this.view
     const mine = active === you
     const selected = this.sel
     const zid = selected?.kind === 'hand' ? selected.zid : undefined
     const play = zid === undefined ? undefined : this.idx.playAny.get(zid) ?? this.idx.counters.get(zid)
+    const discard = zid === undefined ? undefined : this.idx.discards.get(zid)
+    const skill = selected?.kind === 'unit' ? this.idx.skills.get(selected.id) : undefined
     let hint = mine ? '选择单位部署，或切换手牌' : '等待对方行动'
     if (selected?.kind === 'deploy') hint = `部署 ${this.unit(selected.uid)?.name} · 点击高亮格`
-    if (selected?.kind === 'unit') hint = '绿色移动 · 红色攻击'
-    if (zid !== undefined) hint = this.idx.playTargets.has(zid) ? '点选高亮目标' : play ? '确认打出战术牌' : '此时无法使用'
+    if (selected?.kind === 'unit') hint = skill ? '可免费前进' : '绿色移动 · 红色攻击'
+    if (zid !== undefined) hint = this.idx.playTargets.has(zid) ? '点选高亮目标' : play ? '确认打出战术牌' : discard ? '可主动弃置' : '此时无法使用'
     if (phase === 'reaction' && pending) hint = `${this.idx.passLegal ? '选择反制牌' : '等待反制'} · ${this.card(pending.zid)?.name}`
+    if (decision) hint = decision.side === you ? `请选择一项 · 共 ${decision.options.length} 项` : '等待对方选择'
     if (phase === 'finished') hint = you === 0 ? '本局结束' : '等待房主开启下一局'
     const buttons = node('div', 'bf-action-buttons')
     buttons.append(btn(selected ? '属性' : '图例', () => this.showInfo(), `bf-btn bf-ghost${selected ? ' bf-inspect' : ''}`))
     if (phase !== 'finished') buttons.append(btn('投降', () => this.confirmResign(), 'bf-btn bf-ghost bf-resign'))
     else if (you === 0 && this.resultDismissed) buttons.append(this.rematchButton())
-    if (play) buttons.append(btn(`${play.type === 'counter' ? '反制' : '打出'}（${this.costLabel(play.cost)}）`, () => this.sendLegal(play), 'bf-btn bf-primary'))
+    if (skill) {
+      const advance = btn('免费前进', () => this.sendLegal(skill), 'bf-btn bf-primary bf-skill')
+      advance.title = '免费向前移动一格'
+      buttons.append(advance)
+    }
+    if (discard) buttons.append(btn('主动弃置', () => this.sendLegal(discard), 'bf-btn bf-discard'))
+    if (play) {
+      const price = this.view.prices?.[play.zid] ?? play.cost
+      buttons.append(btn(`${play.type === 'counter' ? '反制' : '打出'}（${this.costLabel(price)}）`, () => this.sendLegal(play), 'bf-btn bf-primary'))
+    }
     const pass = this.idx.passLegal
     if (pass) buttons.append(btn('放弃反制', () => this.sendLegal(pass), 'bf-btn bf-pass'))
-    if (mine && phase === 'command' && !play) buttons.append(btn('结束回合', () => this.act({type:'end'}), 'bf-btn bf-primary bf-end'))
+    if (mine && phase === 'command' && !decision && !play) buttons.append(btn('结束回合', () => this.act({type:'end'}), 'bf-btn bf-primary bf-end'))
     this.actionBar.replaceChildren(node('span', 'bf-action-hint', hint), buttons)
   }
 

@@ -6,8 +6,9 @@
  * 交互同时支持鼠标拖拽与触屏/键盘点选。
  */
 import type { Block, CardDef, Death, Field, Hook, Notify, Pack, Target, Value } from './types'
-import { checkGenerated, connections, generateEffects, instructions } from './effect-ai'
+import { checkGenerated, connections, generateEffects, instructions, ruleKind } from './effect-ai'
 import { api } from './net'
+import spec from '../warflag/block-spec.json'
 import './blocks.css'
 
 export type BlocksKind = 'unit' | 'country' | 'card'
@@ -26,22 +27,16 @@ type Cleanup = () => void
  * 元数据
  * ------------------------------------------------------------------ */
 
-type BlockType =
-  | 'cancel'
-  | 'fee'
-  | 'free'
-  | 'hide'
-  | 'draw'
-  | 'give'
-  | 'kill'
-  | 'remove'
-  | 'destroy'
-  | 'set'
-  | 'if'
-  | 'repeat'
-  | 'each'
-
-type BlockGroup = '逻辑' | '效果' | '内部'
+type BlockType = Block['op']
+const GROUP_KEY = { 效果: 'effect', 逻辑: 'logic', 规则: 'rule', 状态: 'state', 交互: 'interaction', 内部: 'internal' }
+type BlockGroup = keyof typeof GROUP_KEY
+const BLOCK_GROUPS = Object.keys(GROUP_KEY) as BlockGroup[]
+type Choice = { label: string; body: Block[] }
+type ParamSpec = [label: string, type: string, initial: unknown]
+type OpSpec = Omit<BlockMeta, 'type'> & { params: Record<string, ParamSpec> }
+// JSON imports widen the tuple elements and group labels to arrays/strings.
+const extensions = spec.ops as unknown as Record<string, OpSpec>
+const enums: Record<string, Record<string, string>> = spec.enums
 
 interface BlockMeta {
   type: BlockType
@@ -64,9 +59,11 @@ const BLOCK_META: BlockMeta[] = [
   { type: 'remove', label: '消灭', group: '效果', desc: '使目标被消灭（消灭：任意玩家失去单位；不视为击杀）。' },
   { type: 'destroy', label: '毁灭', group: '效果', desc: '使目标被毁灭（毁灭：既不算击杀也不算消灭，仅触发「被毁灭」事件）。' },
   { type: 'cancel', label: '阻止默认行为', group: '内部', desc: '只能放在「之前」事件里，取消本次默认行为（如取消击杀、取消移动）。' },
+  ...Object.entries(extensions).map(([type, meta]) => ({ ...meta, type: type as BlockType })),
 ]
 
-const BLOCK_GROUPS: BlockGroup[] = ['逻辑', '效果', '内部']
+const byOp = new Map(BLOCK_META.map(m => [m.type as string, m]))
+const isRule = (op: BlockType) => byOp.get(op)?.group === '规则'
 
 interface EventMeta {
   id: Hook['event']
@@ -92,6 +89,12 @@ const EVENT_META: EventMeta[] = [
   { id: 'draw', label: '抽牌', desc: '玩家抽牌时。', kinds: ['country'] },
   { id: 'turnEnd', label: '回合结束', desc: '某位玩家的回合结束时。', kinds: ['country'] },
 ]
+for (const [id, label] of Object.entries(spec.events)) {
+  EVENT_META.push({ id: id as Hook['event'], label,
+    desc: id === 'rules' ? '静态规则直接声明在此处，不按事件触发，也不能嵌入循环或分支。' : `在「${label}」发生时触发。`,
+    kinds: id === 'rules' ? ['unit', 'country', 'card'] : id === 'discard' ? ['country', 'card'] : ['unit', 'country'],
+  })
+}
 
 const EVENT_BY_ID: Record<string, EventMeta> = {}
 for (const e of EVENT_META) EVENT_BY_ID[e.id] = e
@@ -119,7 +122,7 @@ const SCOPE_META: Record<BlocksKind, ScopeMeta[]> = {
     { id: 'enemy', label: '对手方为本国', desc: '事件另一方的国家为本国家时触发。' },
     { id: 'any', label: '任意一方为本国', desc: '任意一方的国家为本国家时触发；双方都是则各触发一次。' },
   ],
-  card: [{ id: 'self', label: '仅本战术牌打出时', desc: '卡牌钩子只监听自身被打出，作用域固定为自身，无需选择。' }],
+  card: [{ id: 'self', label: '仅本战术牌', desc: '卡牌钩子只监听自身，作用域固定为自身。' }],
 }
 
 interface TargetMeta {
@@ -151,7 +154,7 @@ interface FieldMeta {
   id: Field
   label: string
   desc: string
-  group: '玩家' | '单位' | '全局'
+  group: '玩家' | '单位' | '全局' | '扩展信息'
 }
 const FIELD_META: FieldMeta[] = [
   { id: 'fee', label: '费用', desc: '玩家当前费用。', group: '玩家' },
@@ -167,8 +170,11 @@ const FIELD_META: FieldMeta[] = [
   { id: 'y', label: '行坐标', desc: '单位所在行的绝对 y。', group: '单位' },
   { id: 'turn', label: '回合数', desc: '当前回合数。', group: '全局' },
   { id: 'count', label: '目标数量', desc: '该目标当前包含的实体数量。', group: '全局' },
-  { id: 'zid', label: '战术牌ZID', desc: '当前事件的战术牌 ZID（非打出事件为 0）。', group: '全局' },
+  { id: 'zid', label: '战术牌ZID', desc: '当前打出或主动弃置的战术牌 ZID。', group: '全局' },
 ]
+for (const [id, label] of Object.entries(spec.fields)) {
+  FIELD_META.push({ id: id as Field, label, desc: label, group: '扩展信息' })
+}
 const FIELD_BY_ID: Record<string, FieldMeta> = {}
 for (const f of FIELD_META) FIELD_BY_ID[f.id] = f
 
@@ -183,14 +189,12 @@ const CMP_META: { id: '==' | '!=' | '>' | '<' | '>=' | '<='; label: string }[] =
 
 const KIND_LABEL: Record<BlocksKind, string> = { unit: '单位', country: '国家', card: '战术牌' }
 
-const OPS = new Set<string>(['cancel', 'fee', 'free', 'hide', 'draw', 'give', 'kill', 'remove', 'destroy', 'set', 'if', 'repeat', 'each'])
 const DEATHS = new Set<string>(['kill', 'remove', 'destroy'])
 const EVENTS = new Set<string>(EVENT_META.map((e) => e.id))
 const TARGETS = new Set<string>(TARGET_META.map((t) => t.id))
 const FIELDS = new Set<string>(FIELD_META.map((f) => f.id))
 const SCOPES = new Set<string>(['unit', 'self', 'enemy', 'any', 'line'])
 const CMPS = new Set<string>(['==', '!=', '>', '<', '>=', '<='])
-const MAX_NEST = 16
 
 /* ------------------------------------------------------------------ *
  * 工具
@@ -224,10 +228,25 @@ function valueMode(v: Value): 'num' | 'var' | 'ref' {
   return 'ref'
 }
 
+function childLists(block: Block): Block[][] {
+  if (block.op === 'if') return [block.then, block.else]
+  if (block.op === 'repeat' || block.op === 'each') return [block.body]
+  const children: Block[][] = []
+  const fields: Record<string, unknown> = block
+  for (const [key, [, type]] of Object.entries(extensions[block.op]?.params ?? {})) {
+    if (type === 'body') children.push(fields[key] as Block[])
+    if (type === 'options') for (const choice of fields[key] as Choice[]) children.push(choice.body)
+  }
+  return children
+}
+
 /** 与 warflag.effects.validate_hooks 对齐的结构校验，导入前预检用。 */
-function validateHooks(input: unknown): Hook[] {
+function validateHooks(input: unknown, kind: BlocksKind): Hook[] {
   if (!Array.isArray(input)) throw new Error('效果数据必须是事件数组。')
   let total = 0
+  const checkText = (v: unknown, path: string) => {
+    if (typeof v !== 'string' || !v.trim() || Array.from(v).length > 120) throw new Error(`${path} 应填写 1～120 个字符。`)
+  }
   const walkValue = (v: unknown, path: string): void => {
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) throw new Error(`${path} 的数值不是有限数字。`)
@@ -243,7 +262,7 @@ function validateHooks(input: unknown): Hook[] {
     if (typeof v.target !== 'string' || !TARGETS.has(v.target)) throw new Error(`${path} 的目标不合法。`)
     if (typeof v.field !== 'string' || !FIELDS.has(v.field)) throw new Error(`${path} 的字段不合法。`)
   }
-  const walkBlocks = (blocks: unknown, path: string, depth: number): void => {
+  const walkBlocks = (blocks: unknown, path: string, depth: number, rules = false): void => {
     if (!Array.isArray(blocks)) throw new Error(`${path} 必须是积木数组。`)
     if (depth > 32) throw new Error(`${path} 的嵌套层级过深（最多 32 层）。`)
     blocks.forEach((raw, i) => {
@@ -252,13 +271,38 @@ function validateHooks(input: unknown): Hook[] {
       const here = `${path}第 ${i + 1} 个积木`
       if (!isObj(raw)) throw new Error(`${here} 不是有效积木。`)
       const op = raw.op
-      if (typeof op !== 'string' || !OPS.has(op)) throw new Error(`${here} 的操作类型不合法。`)
-      const keys = Object.keys(raw).sort().join(',')
+      if (typeof op !== 'string' || !byOp.has(op)) throw new Error(`${here} 的操作类型不合法。`)
+      if (rules !== isRule(op as BlockType)) throw new Error(`${here} 类型不匹配：规则积木只能直接放在「常驻规则」中，其他积木只能放在触发事件中。`)
       const expect = (...want: string[]): void => {
-        const w = [...want].sort().join(',')
-        if (keys !== w) throw new Error(`${here}（${op}）字段应恰为 ${want.join('/')}。`)
+        if (Object.keys(raw).length !== want.length || !want.every(k => Object.hasOwn(raw, k))) throw new Error(`${here}（${op}）字段应恰为 ${want.join('/')}。`)
       }
-      if (op === 'cancel') {
+      if (extensions[op]) {
+        const { params } = extensions[op]
+        expect('op', ...Object.keys(params))
+        for (const [key, [label, type]] of Object.entries(params)) {
+          const val = raw[key]
+          const at = `${here}的${label}`
+          if (type === 'value') walkValue(val, at)
+          else if (type === 'number') {
+            if (typeof val !== 'number' || !Number.isInteger(val) || Math.abs(val) > 9999) throw new Error(`${at} 必须是 -9999～9999 的整数。`)
+          }
+          else if (type === 'body') walkBlocks(val, at, depth + 1)
+          else if (type === 'text') checkText(val, at)
+          else if (type === 'target') {
+            if (typeof val !== 'string' || !TARGETS.has(val)) throw new Error(`${at} 不是有效目标。`)
+          } else if (type === 'uid' || type === 'zid') {
+            if (typeof val !== 'number' || !Number.isInteger(val) || val < 0 || val > 2147483647) throw new Error(`${at} 编号无效。`)
+          } else if (type === 'options') {
+            if (!Array.isArray(val) || val.length < 1 || val.length > 8) throw new Error(`${at} 应有 1～8 项。`)
+            val.forEach((entry, j) => {
+              const item = `${at} ${j + 1}`
+              if (!isObj(entry) || Object.keys(entry).length !== 2) throw new Error(`${item} 只能包含 label 与 body。`)
+              checkText(entry.label, `${item} 的名称`)
+              walkBlocks(entry.body, item, depth + 1)
+            })
+          } else if (typeof val !== 'string' || !Object.hasOwn(enums[type], val)) throw new Error(`${at} 选项不合法。`)
+        }
+      } else if (op === 'cancel') {
         expect('op')
       } else if (op === 'fee' || op === 'free' || op === 'hide' || op === 'draw' || op === 'give') {
         expect('op', 'target', 'value')
@@ -269,7 +313,7 @@ function validateHooks(input: unknown): Hook[] {
         if (typeof raw.target !== 'string' || !TARGETS.has(raw.target)) throw new Error(`${here} 的目标不合法。`)
       } else if (op === 'set') {
         expect('op', 'name', 'value')
-          if (typeof raw.name !== 'string' || !raw.name.trim()) throw new Error(`${here} 的变量名不能为空。`)
+        if (typeof raw.name !== 'string' || !raw.name.trim()) throw new Error(`${here} 的变量名不能为空。`)
         walkValue(raw.value, `${here}的取值`)
       } else if (op === 'if') {
         expect('op', 'left', 'cmp', 'right', 'then', 'else')
@@ -296,39 +340,54 @@ function validateHooks(input: unknown): Hook[] {
     if (typeof raw.event !== 'string' || !EVENTS.has(raw.event)) throw new Error(`${here} 的事件类型不合法。`)
     if (raw.when !== 'before' && raw.when !== 'after') throw new Error(`${here} 的时机不合法。`)
     if (typeof raw.scope !== 'string' || !SCOPES.has(raw.scope)) throw new Error(`${here} 的作用域不合法。`)
-    walkBlocks(raw.blocks, `${here}.`, 1)
+    if (raw.event === 'rules' && (raw.when !== 'after' || raw.scope !== (kind === 'unit' ? 'unit' : 'self'))) {
+      throw new Error(`${here} 常驻规则的时机应为 after、作用域应为 ${kind === 'unit' ? 'unit' : 'self'}。`)
+    }
+    walkBlocks(raw.blocks, `${here}.`, 1, raw.event === 'rules')
   })
-  return clone(input) as Hook[]
-}
-
-function validateHooksSafe(hooks: Hook[]): Hook[] {
-  try {
-    return validateHooks(hooks)
-  } catch {
-    return []
-  }
+  return input as Hook[]
 }
 
 function previewEffect(hook: Hook, kind: BlocksKind): HTMLElement {
   const box = elem('section', 'wf-ai__event')
-  const scope = SCOPE_META[kind].find(s => s.id === hook.scope)!.label
-  box.append(elem('strong', '', `${EVENT_BY_ID[hook.event].label}${hook.when === 'after' ? '之后' : '之前'} · ${scope}`))
+  const scope = SCOPE_META[kind].find(s => s.id === hook.scope)?.label ?? hook.scope
+  const label = EVENT_BY_ID[hook.event].label
+  box.append(elem('strong', '', hook.event === 'rules' ? `${label} · 本${KIND_LABEL[kind]}` : `${label}${hook.when === 'after' ? '之后' : '之前'} · ${scope}`))
   const describe = (val: Value) => typeof val === 'number' ? String(val) : 'variable' in val ? `「${val.variable}」`
     : `${TARGET_BY_ID[val.target].label}的${FIELD_BY_ID[val.field].label}`
   const lines: string[] = []
   function walk(list: Block[], indent: string) {
     for (const b of list) {
-      const op = BLOCK_META.find(m => m.type === b.op)!.label
+      const op = byOp.get(b.op)!.label
       if (b.op === 'if') {
         lines.push(`${indent}如果 ${describe(b.left)} ${b.cmp} ${describe(b.right)}`)
         walk(b.then, indent + '　')
         if (b.else.length) { lines.push(indent + '否则'); walk(b.else, indent + '　') }
       } else if (b.op === 'set') lines.push(`${indent}${op} ${b.name} = ${describe(b.value)}`)
-      else {
-        const target = 'target' in b ? ' · ' + TARGET_BY_ID[b.target].label : ''
-        const value = 'value' in b ? ' · ' + (b.op === 'give' ? 'ZID ' : '') + describe(b.value) : ''
+      else if (extensions[b.op]) {
+        const fields: Record<string, unknown> = b
+        const head = lines.push(indent + op) - 1
+        for (const [key, [name, type]] of Object.entries(extensions[b.op].params)) {
+          const val = fields[key]
+          if (type === 'body') {
+            lines.push(`${indent}　${name}`)
+            walk(val as Block[], indent + '　　')
+          } else if (type === 'options') {
+            for (const choice of val as Choice[]) {
+              lines.push(`${indent}　${name}：${choice.label}`)
+              walk(choice.body, indent + '　　')
+            }
+          } else {
+            const text = type === 'value' ? describe(val as Value) : type === 'target' ? TARGET_BY_ID[val as Target].label
+              : type === 'uid' || type === 'zid' ? `${type.toUpperCase()} ${val}` : enums[type]?.[String(val)] ?? val
+            lines[head] += ` · ${name}：${text}`
+          }
+        }
+      } else {
+        const target = 'target' in b ? ' · ' + TARGET_BY_ID[b.target as Target].label : ''
+        const value = 'value' in b ? ' · ' + (b.op === 'give' ? 'ZID ' : '') + describe(b.value as Value) : ''
         lines.push(`${indent}${op}${target}${value}`)
-        if ('body' in b) walk(b.body, indent + '　')
+        if (b.op === 'each' || b.op === 'repeat') walk(b.body, indent + '　')
       }
     }
   }
@@ -351,14 +410,33 @@ type EachBlock = { op: 'each'; target: Target; body: Block[] }
 
 export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOptions): Cleanup {
   const kind = opts.kind
-  const model: Hook[] = validateHooksSafe(hooks)
+  const events = EVENT_META.filter(e => kind === 'card' ? e.kinds.includes('card') : kind !== 'unit' || e.id !== 'discard')
+  const paletteMeta = BLOCK_META.filter(m => m.group !== '规则' || ruleKind(m.type) === kind)
+  function loadHooks(raw: unknown) {
+    // Standalone hook files may come from a different kind of entity. Static
+    // declarations have no scope selector, so adapt only the two valid scopes.
+    const adapted = Array.isArray(raw) ? raw.map(h => isObj(h) && h.event === 'rules' && (h.scope === 'unit' || h.scope === 'self')
+      ? { ...h, scope: defaultScope() } : h) : raw
+    return validateHooks(adapted, kind)
+  }
+  let model: Hook[]
+  const invalid = elem('div', 'wf-blocks__invalid')
+  invalid.hidden = true
+  try {
+    model = clone(loadHooks(hooks))
+  } catch (err) {
+    // Never present a failed load as a new, empty effect or commit over the draft.
+    model = hooks
+    invalid.hidden = false
+    invalid.setAttribute('role', 'alert')
+    invalid.textContent = `无法编辑这些积木：${err instanceof Error ? err.message : String(err)} 原数据已保留，请导出备份，修正后重新导入。`
+  }
 
   root.replaceChildren()
   root.classList.add('wf-blocks')
   root.setAttribute('data-kind', kind)
 
   let destroyed = false
-  let commitTimer: number | null = null
   let focusList: Block[] | null = null
   let dragPayload: { kind: 'new'; type: BlockType } | { kind: 'move'; id: number } | null = null
   let focusHintEl: HTMLElement | null = null
@@ -367,7 +445,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   const objMap = new Map<number, Block>()
   const parentMap = new Map<number, Block[]>()
   const listOf = new WeakMap<Element, Block[]>()
-  const arrDepth = new WeakMap<Block[], number>()
+  const ruleLists = new WeakSet<Block[]>()
   let idSeq = 0
 
   function idOf(node: Block): number {
@@ -380,28 +458,23 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     return id
   }
 
-  /* ---- 提交变更（防抖） ---- */
+  /* 工坊已防抖保存；输入时同步更新草稿，以便立即导出、校验或退出。 */
   function commitNow(): void {
-    if (commitTimer !== null) {
-      window.clearTimeout(commitTimer)
-      commitTimer = null
-    }
     if (destroyed) return
     opts.change(clone(model))
   }
-  function commitSoon(): void {
-    if (commitTimer !== null) window.clearTimeout(commitTimer)
-    commitTimer = window.setTimeout(() => {
-      commitTimer = null
-      if (!destroyed) opts.change(clone(model))
-    }, 140)
-  }
-  function flush(): void {
-    if (commitTimer !== null) {
-      window.clearTimeout(commitTimer)
-      commitTimer = null
-      if (!destroyed) opts.change(clone(model))
+
+  // Validate after structural edits so moving a whole subtree checks every
+  // descendant (including empty child lists). Roll back before notifying callers.
+  function commitStructure(undo: () => void, focus?: Block[]): void {
+    try { validateHooks(model, kind) } catch (err) {
+      undo()
+      opts.notify(err instanceof Error ? err.message : '积木结构无效。')
+      return
     }
+    if (focus) focusList = focus
+    commitNow()
+    renderCanvas()
   }
 
   function collectVars(blocks: Block[]): string[] {
@@ -409,10 +482,8 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     const walk = (list: Block[]): void => {
       for (const b of list) {
         if (b.op === 'set') out.push(b.name)
-        else if (b.op === 'if') {
-          walk(b.then)
-          walk(b.else)
-        } else if (b.op === 'repeat' || b.op === 'each') walk(b.body)
+        if ('dest' in b && typeof b.dest === 'string') out.push(b.dest)
+        childLists(b).forEach(walk)
       }
     }
     walk(blocks)
@@ -464,6 +535,46 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     )
   }
 
+  function textInput(cls: string, label: string, current: string, update: (text: string) => void, max?: number) {
+    const input = elem('input', cls)
+    input.type = 'text'
+    input.value = current
+    input.placeholder = label
+    input.setAttribute('aria-label', label)
+    input.required = true
+    if (max) input.maxLength = max
+    input.oninput = () => {
+      if (!input.value.trim()) return
+      current = input.value
+      update(current)
+      commitNow()
+    }
+    input.onblur = () => { input.value = current }
+    return input
+  }
+
+  function numberInput(current: number, update: (n: number) => void, label = '数值', integer = false) {
+    const input = elem('input', 'wf-value__num')
+    input.type = 'number'
+    input.step = integer ? '1' : 'any'
+    if (integer) {
+      input.min = '-9999'
+      input.max = '9999'
+    }
+    input.inputMode = 'decimal'
+    input.value = String(current)
+    input.setAttribute('aria-label', label)
+    input.oninput = () => {
+      const n = input.valueAsNumber
+      if (!Number.isFinite(n) || !input.validity.valid) return
+      current = n
+      update(current)
+      commitNow()
+    }
+    input.onblur = () => { input.value = String(current) }
+    return input
+  }
+
   function renderValue(current: Value, onChange: (v: Value) => void, vars: string[]): HTMLElement {
     const wrap = elem('span', 'wf-value')
     const mode = valueMode(current)
@@ -491,39 +602,20 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     wrap.append(seg)
 
     if (mode === 'num') {
-      const input = elem('input', 'wf-value__num')
-      input.type = 'number'
-      input.step = 'any'
-      input.inputMode = 'decimal'
-      input.value = String(current as number)
-      input.setAttribute('aria-label', '数值')
-      input.addEventListener('input', () => {
-        const n = input.valueAsNumber
-        onChange(Number.isFinite(n) ? n : 0)
-        commitSoon()
-      })
-      wrap.append(input)
+      wrap.append(numberInput(current as number, onChange))
     } else if (mode === 'var') {
       const cur = current as { variable: string }
-      const input = elem('input', 'wf-value__var')
-      input.type = 'text'
-      input.value = cur.variable
-      input.placeholder = '变量名'
-      input.setAttribute('aria-label', '变量名')
-      input.addEventListener('input', () => {
-        onChange({ variable: input.value })
-        commitSoon()
-      })
-      wrap.append(input)
+      wrap.append(textInput('wf-value__var', '变量名', cur.variable, variable => onChange({ variable })))
       const names = Array.from(new Set(vars))
       if (names.length > 0) wrap.append(elem('span', 'wf-value__hint', '可用变量：' + names.join('、')))
     } else {
-      const cur = current as { target: Target; field: Field }
+      let cur = current as { target: Target; field: Field }
       const tSel = groupedSelect(
         TARGET_META.map((t) => ({ group: t.group, value: t.id, label: t.label, title: t.desc })),
         cur.target,
         (v) => {
-          onChange({ target: v as Target, field: cur.field })
+          cur = { ...cur, target: v as Target }
+          onChange(cur)
           commitNow()
         },
         '目标',
@@ -533,7 +625,8 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         FIELD_META.map((f) => ({ group: f.group, value: f.id, label: f.label, title: f.desc })),
         cur.field,
         (v) => {
-          onChange({ target: cur.target, field: v as Field })
+          cur = { ...cur, field: v as Field }
+          onChange(cur)
           commitNow()
         },
         '信息字段',
@@ -547,12 +640,6 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   /* ================================================================ *
    * 积木
    * ================================================================ */
-
-  function groupOf(op: Block['op']): string {
-    if (op === 'cancel') return 'internal'
-    if (op === 'set' || op === 'if' || op === 'repeat' || op === 'each') return 'logic'
-    return 'effect'
-  }
 
   function blockActions(host: HTMLElement, block: Block): void {
     const id = idOf(block)
@@ -585,8 +672,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       const i = arr.indexOf(block)
       if (i < 0) return
       arr.splice(i + 1, 0, clone(block))
-      commitNow()
-      renderCanvas()
+      commitStructure(() => arr.splice(i + 1, 1))
     })
     const del = button('wf-act wf-act--danger', '删除', '删除此积木（含子积木）')
     del.addEventListener('click', () => {
@@ -609,9 +695,88 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     return wrap
   }
 
+  function renderChoices(row: HTMLElement, label: string, choices: Choice[], depth: number, vars: string[]) {
+    choices.forEach((choice, i) => {
+      const wrap = elem('div', 'wf-branch')
+      const head = elem('div', 'wf-choice__head')
+      const name = `${label} ${i + 1}`
+      const del = button('wf-act wf-act--danger', '删除选项', `删除${name}及其积木`)
+      del.disabled = choices.length === 1
+      del.onclick = () => {
+        choices.splice(i, 1)
+        commitNow()
+        renderCanvas()
+      }
+      head.append(elem('span', 'wf-branch__label', name), textInput('wf-choice__label', name, choice.label, text => { choice.label = text }, 120), del)
+      wrap.append(head, renderList(choice.body, depth, vars))
+      row.append(wrap)
+    })
+    const add = button('wf-choice__add', '＋ 添加选项', '最多 8 个选项')
+    add.disabled = choices.length >= 8
+    add.onclick = () => {
+      const next: Choice = { label: `选项 ${choices.length + 1}`, body: [] }
+      choices.push(next)
+      commitStructure(() => choices.pop(), next.body)
+    }
+    row.append(add)
+  }
+
+  function packItems(type: 'uid' | 'zid') {
+    return type === 'uid'
+      ? opts.pack.units.map(u => ({ group: '单位', value: String(u.uid), label: `UID ${u.uid} · ${u.name}` }))
+      : opts.pack.cards.map(c => ({ group: '战术牌', value: String(c.zid), label: `ZID ${c.zid} · ${c.name}` }))
+  }
+
+  function renderExtension(row: HTMLElement, sentence: HTMLElement, block: Block, depth: number, vars: string[]) {
+    const meta = extensions[block.op]
+    const fields: Record<string, unknown> = block
+    sentence.append(elem('span', 'wf-block__lead', meta.label))
+    for (const [key, [label, type]] of Object.entries(meta.params)) {
+      const value = fields[key]
+      if (type === 'body') {
+        row.append(branch(label, value as Block[], depth + 1, vars))
+        continue
+      }
+      if (type === 'options') {
+        renderChoices(row, label, value as Choice[], depth + 1, vars)
+        continue
+      }
+      const param = elem('div', 'wf-param')
+      param.dataset.param = key
+      param.append(elem('span', 'wf-block__word', label))
+      const update = (next: unknown) => { fields[key] = next }
+      if (type === 'value') param.append(renderValue(value as Value, update, vars))
+      else if (type === 'number') param.append(numberInput(value as number, update, label, true))
+      else if (type === 'text') param.append(textInput('wf-param__text', label, value as string, update, 120))
+      else if (type === 'target') {
+        const select = targetSelect(value as Target, update)
+        select.setAttribute('aria-label', label)
+        param.append(select)
+      } else {
+        const id = type === 'uid' || type === 'zid'
+        const items = id ? packItems(type) : Object.entries(enums[type]).map(([v, name]) => ({ group: label, value: v, label: name }))
+        if (id && !items.some(it => it.value === String(value))) {
+          items.unshift({ group: '当前编号', value: String(value), label: `${type.toUpperCase()} ${value} · 规则包中不存在` })
+          param.classList.add('is-missing')
+        }
+        param.append(groupedSelect(items, String(value), next => {
+          update(id ? Number(next) : next)
+          param.classList.remove('is-missing')
+          commitNow()
+        }, label))
+      }
+      sentence.append(param)
+    }
+    if (meta.group === '规则' && ruleKind(block.op) !== kind) {
+      sentence.append(elem('span', 'wf-block__warning', `仅用于${KIND_LABEL[ruleKind(block.op)]}，在本${KIND_LABEL[kind]}上不生效。`))
+    }
+    sentence.append(elem('span', 'wf-block__hint', meta.desc))
+  }
+
   function renderBlock(block: Block, depth: number, vars: string[]): HTMLElement {
-    const row = elem('div', 'wf-block wf-block--' + groupOf(block.op))
+    const row = elem('div', 'wf-block wf-block--' + GROUP_KEY[byOp.get(block.op)!.group])
     row.dataset.block = String(idOf(block))
+    row.dataset.op = block.op
 
     const head = elem('div', 'wf-block__head')
     const grip = elem('span', 'wf-block__grip', '⋮⋮')
@@ -648,10 +813,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         if (b.op === 'hide') sentence.append(elem('span', 'wf-block__word', '持续'))
         else if (b.op === 'give') sentence.append(elem('span', 'wf-block__word', 'ZID'))
         else sentence.append(elem('span', 'wf-block__word', '为'))
-        sentence.append(renderValue(b.value, (v) => {
-          b.value = v
-          commitSoon()
-        }, vars))
+        sentence.append(renderValue(b.value, v => { b.value = v }, vars))
         if (b.op === 'hide') sentence.append(elem('span', 'wf-block__word', '回合'))
         if (b.op === 'fee') sentence.append(elem('span', 'wf-block__hint', '负数表示扣费'))
         if (b.op === 'give') {
@@ -670,29 +832,15 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       }
       case 'set': {
         const b = block as SetBlock
-        const nameInput = elem('input', 'wf-set__name')
-        nameInput.type = 'text'
-        nameInput.value = b.name
-        nameInput.placeholder = '变量名'
-        nameInput.setAttribute('aria-label', '变量名')
-        nameInput.addEventListener('input', () => {
-          b.name = nameInput.value
-          commitSoon()
-        })
+        const nameInput = textInput('wf-set__name', '变量名', b.name, name => { b.name = name })
         sentence.append(elem('span', 'wf-block__lead', '定义变量'), nameInput, elem('span', 'wf-block__word', '='))
-        sentence.append(renderValue(b.value, (v) => {
-          b.value = v
-          commitSoon()
-        }, vars))
+        sentence.append(renderValue(b.value, v => { b.value = v }, vars))
         break
       }
       case 'if': {
         const b = block as IfBlock
         sentence.append(elem('span', 'wf-block__lead', '如果'))
-        sentence.append(renderValue(b.left, (v) => {
-          b.left = v
-          commitSoon()
-        }, vars))
+        sentence.append(renderValue(b.left, v => { b.left = v }, vars))
         const cmp = groupedSelect(
           CMP_META.map((c) => ({ group: '比较', value: c.id, label: c.label })),
           b.cmp,
@@ -704,10 +852,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         )
         cmp.classList.add('wf-select--cmp')
         sentence.append(cmp)
-        sentence.append(renderValue(b.right, (v) => {
-          b.right = v
-          commitSoon()
-        }, vars))
+        sentence.append(renderValue(b.right, v => { b.right = v }, vars))
         row.append(branch('那么', b.then, depth + 1, vars))
         row.append(branch('否则', b.else, depth + 1, vars))
         break
@@ -715,10 +860,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       case 'repeat': {
         const b = block as RepeatBlock
         sentence.append(elem('span', 'wf-block__lead', '重复'))
-        sentence.append(renderValue(b.value, (v) => {
-          b.value = v
-          commitSoon()
-        }, vars))
+        sentence.append(renderValue(b.value, v => { b.value = v }, vars))
         sentence.append(elem('span', 'wf-block__word', '次'))
         row.append(branch('循环体', b.body, depth + 1, vars))
         break
@@ -730,6 +872,8 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         row.append(branch('循环体', b.body, depth + 1, vars))
         break
       }
+      default:
+        renderExtension(row, sentence, block, depth, vars)
     }
 
     return row
@@ -742,7 +886,6 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   function renderList(arr: Block[], depth: number, vars: string[]): HTMLElement {
     const list = elem('div', 'wf-list')
     listOf.set(list, arr)
-    arrDepth.set(arr, depth)
     if (arr.length === 0) list.classList.add('is-empty')
 
     for (const b of arr) {
@@ -750,8 +893,9 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       list.append(renderBlock(b, depth, vars))
     }
 
-    const add = button('wf-list__add', '＋ 添加积木', '在此处插入一个积木')
-    add.addEventListener('click', () => openPicker((block) => insertInto(arr, arr.length, block)))
+    const rules = ruleLists.has(arr)
+    const add = button('wf-list__add', rules ? '＋ 添加规则' : '＋ 添加积木', '在此处插入一个积木')
+    add.addEventListener('click', () => openPicker(rules, (block) => insertInto(arr, arr.length, block)))
     list.append(add)
 
     list.addEventListener('dragover', (ev) => {
@@ -854,9 +998,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   }
 
   function containsArr(block: Block, target: Block[]): boolean {
-    if (block.op === 'if') return block.then === target || block.else === target || block.then.some((b) => containsArr(b, target)) || block.else.some((b) => containsArr(b, target))
-    if (block.op === 'repeat' || block.op === 'each') return block.body === target || block.body.some((b) => containsArr(b, target))
-    return false
+    return childLists(block).some(list => list === target || list.some(b => containsArr(b, target)))
   }
 
   function moveBlock(id: number, targetArr: Block[], index: number): void {
@@ -872,21 +1014,18 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     let ti = index
     if (src === targetArr && si < ti) ti -= 1
     src.splice(si, 1)
-    targetArr.splice(Math.max(0, Math.min(ti, targetArr.length)), 0, block)
-    commitNow()
-    renderCanvas()
+    ti = Math.max(0, Math.min(ti, targetArr.length))
+    targetArr.splice(ti, 0, block)
+    commitStructure(() => {
+      targetArr.splice(ti, 1)
+      src.splice(si, 0, block)
+    }, targetArr)
   }
 
   function insertInto(arr: Block[], index: number, block: Block): void {
-    const depth = arrDepth.get(arr) ?? 1
-    if (depth >= MAX_NEST) {
-      opts.notify('积木嵌套层级过深，无法继续添加。')
-      return
-    }
-    arr.splice(Math.max(0, Math.min(index, arr.length)), 0, block)
-    focusList = arr
-    commitNow()
-    renderCanvas()
+    const at = Math.max(0, Math.min(index, arr.length))
+    arr.splice(at, 0, block)
+    commitStructure(() => arr.splice(at, 1), arr)
   }
 
   function setFocusList(arr: Block[] | null): void {
@@ -904,12 +1043,13 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
    * 积木选择面板
    * ================================================================ */
 
-  function openPicker(onPick: (block: Block) => void): void {
+  function openPicker(rules: boolean, onPick: (block: Block) => void): void {
     const backdrop = elem('dialog', 'wf-picker')
-    backdrop.setAttribute('aria-label', '添加积木')
+    const title = rules ? '添加规则' : '添加积木'
+    backdrop.setAttribute('aria-label', title)
     const panel = elem('div', 'wf-picker__panel')
     const head = elem('div', 'wf-picker__head')
-    head.append(elem('span', 'wf-picker__title', '添加积木'))
+    head.append(elem('span', 'wf-picker__title', title))
     const close = button('wf-picker__close', '关闭')
     head.append(close)
     const search = elem('input', 'wf-picker__search')
@@ -920,8 +1060,9 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     panel.append(head, search, body)
     backdrop.append(panel)
 
-    const items = BLOCK_META.map((m) => {
-      const b = button('wf-picker__item wf-picker__item--' + groupKey(m.group), '')
+    const items = paletteMeta.filter(m => isRule(m.type) === rules).map((m) => {
+      const b = button('wf-picker__item wf-picker__item--' + GROUP_KEY[m.group], '')
+      b.dataset.op = m.type
       b.append(elem('span', 'wf-picker__item-label', m.label), elem('span', 'wf-picker__item-desc', m.desc))
       b.addEventListener('click', () => {
         teardown()
@@ -930,6 +1071,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       return { meta: m, el: b }
     })
     for (const g of BLOCK_GROUPS) {
+      if (!items.some(it => it.meta.group === g)) continue
       const sec = elem('div', 'wf-picker__group')
       sec.append(elem('div', 'wf-picker__group-title', g))
       for (const it of items) if (it.meta.group === g) sec.append(it.el)
@@ -940,10 +1082,10 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     body.append(empty)
 
     const filter = (): void => {
-      const q = search.value.trim()
+      const q = search.value.trim().toLowerCase()
       let any = false
       for (const it of items) {
-        const hit = !q || it.meta.label.includes(q) || it.meta.desc.includes(q)
+        const hit = !q || `${it.meta.type} ${it.meta.label} ${it.meta.desc}`.toLowerCase().includes(q)
         it.el.hidden = !hit
         if (hit) any = true
       }
@@ -966,10 +1108,6 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     root.append(backdrop)
     backdrop.showModal()
     search.focus()
-  }
-
-  function groupKey(g: BlockGroup): string {
-    return g === '逻辑' ? 'logic' : g === '效果' ? 'effect' : 'internal'
   }
 
   function makeBlock(type: BlockType): Block {
@@ -1000,6 +1138,15 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         return { op: 'repeat', value: 1, body: [] }
       case 'each':
         return { op: 'each', target: 'all', body: [] }
+      default: {
+        const block: Record<string, unknown> = { op: type }
+        for (const [key, [, param, initial]] of Object.entries(extensions[type].params)) {
+          if (param === 'uid') block[key] = opts.pack.units[0]?.uid ?? initial
+          else if (param === 'zid') block[key] = opts.pack.cards[0]?.zid ?? initial
+          else block[key] = clone(initial)
+        }
+        return block as Block
+      }
     }
   }
 
@@ -1013,19 +1160,23 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   function defaultScope(): Hook['scope'] {
     return kind === 'unit' ? 'unit' : 'self'
   }
-  function makeHook(): Hook {
-    return { event: defaultEvent(), when: 'after', scope: defaultScope(), blocks: [] }
+  function makeHook(rules = false): Hook {
+    return { event: rules ? 'rules' : defaultEvent(), when: 'after', scope: defaultScope(), blocks: [] }
   }
 
   function renderHook(hook: Hook, index: number): HTMLElement {
     const card = elem('article', 'wf-hook')
     card.dataset.hook = String(index)
+    const rules = hook.event === 'rules'
+    if (rules) ruleLists.add(hook.blocks)
+    else ruleLists.delete(hook.blocks)
 
     const hat = elem('div', 'wf-hook__hat')
-    hat.append(elem('span', 'wf-hook__badge', '当'))
+    hat.append(elem('span', 'wf-hook__badge', rules ? '声明' : '当'))
 
-    const recommended = EVENT_META.filter((e) => e.kinds.includes(kind))
-    const rest = EVENT_META.filter((e) => !e.kinds.includes(kind))
+    const available = events.some(e => e.id === hook.event) ? events : [...events, EVENT_BY_ID[hook.event]]
+    const recommended = available.filter((e) => e.kinds.includes(kind))
+    const rest = available.filter((e) => !e.kinds.includes(kind))
     const evSel = groupedSelect(
       [
         ...recommended.map((e) => ({ group: '推荐事件', value: e.id, label: e.label, title: e.desc })),
@@ -1033,7 +1184,16 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       ],
       hook.event,
       (v) => {
+        if ((v === 'rules') !== rules && hook.blocks.length) {
+          evSel.value = hook.event
+          opts.notify('常驻规则与触发积木不能混用。请新建一组，或先清空本组积木。')
+          return
+        }
         hook.event = v as Hook['event']
+        if (v === 'rules') {
+          hook.when = 'after'
+          hook.scope = defaultScope()
+        }
         commitNow()
         renderCanvas()
       },
@@ -1053,7 +1213,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       '时机',
     )
     whenSel.classList.add('wf-hook__when')
-    hat.append(whenSel)
+    if (!rules) hat.append(whenSel)
 
     const actions = elem('div', 'wf-hook__actions')
     const up = button('wf-act', '↑', '上移事件')
@@ -1075,8 +1235,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     const dup = button('wf-act', '复制', '复制此事件')
     dup.addEventListener('click', () => {
       model.splice(index + 1, 0, clone(hook))
-      commitNow()
-      renderCanvas()
+      commitStructure(() => model.splice(index + 1, 1))
     })
     const del = button('wf-act wf-act--danger', '删除', '删除此事件')
     del.addEventListener('click', () => {
@@ -1092,8 +1251,10 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     card.append(elem('div', 'wf-hook__desc', meta ? meta.desc : ''))
 
     const scopeRow = elem('div', 'wf-hook__scope')
-    if (kind === 'card') {
-      scopeRow.append(elem('span', 'wf-hook__scope-note', '作用域：卡牌只监听自身打出，无需设置。'))
+    if (rules) {
+      scopeRow.append(elem('span', 'wf-hook__scope-note', `作用域：本${KIND_LABEL[kind]}`))
+    } else if (kind === 'card') {
+      scopeRow.append(elem('span', 'wf-hook__scope-note', '作用域：本战术牌自身，无需设置。'))
     } else {
       scopeRow.append(elem('span', 'wf-hook__scope-label', '作用域'))
       const scopeOptions = SCOPE_META[kind].map((s) => ({ group: '作用域', value: s.id, label: s.label, title: s.desc }))
@@ -1137,13 +1298,14 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   const barActions = elem('div', 'wf-blocks__bar-actions')
 
   const newBtn = button('wf-btn wf-btn--primary', '＋ 新建事件', '新增一个事件积木组')
+  const rulesBtn = button('wf-btn', '＋ 常驻规则', '新增一组不依赖触发时机的规则')
   const importBtn = button('wf-btn', '导入', '从 .json 文件导入效果积木')
   const exportBtn = button('wf-btn', '导出', '把当前效果积木导出为 .json 文件')
   const aiBtn = button('wf-btn wf-ai-open', 'AI 生成', '用一句话生成效果积木')
   const helpBtn = button('wf-btn', '说明', '查看积木与事件说明')
-  barActions.append(newBtn, aiBtn, importBtn, exportBtn, helpBtn)
+  barActions.append(newBtn, rulesBtn, aiBtn, importBtn, exportBtn, helpBtn)
   bar.append(titles, barActions)
-  inner.append(bar)
+  inner.append(bar, invalid)
 
   const help = elem('div', 'wf-blocks__help')
   help.hidden = true
@@ -1155,9 +1317,10 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   const paletteTabs = elem('div', 'wf-palette__tabs')
   paletteTabs.append(elem('div', 'wf-palette__title', '积木库'))
   palette.append(paletteTabs)
-  for (const g of ['效果', '逻辑', '内部'] as const) {
+  for (const g of BLOCK_GROUPS) {
     const sec = elem('div', 'wf-palette__group')
     const tab = button('wf-palette__tab', g)
+    tab.dataset.group = GROUP_KEY[g]
     tab.setAttribute('aria-pressed', String(g === '效果'))
     sec.hidden = g !== '效果'
     tab.onclick = () => {
@@ -1165,16 +1328,16 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       palette.querySelectorAll<HTMLElement>('.wf-palette__group').forEach(group => { group.hidden = group !== sec })
     }
     paletteTabs.append(tab)
-    for (const m of BLOCK_META.filter((x) => x.group === g)) {
-      const chip = button('wf-chip wf-chip--' + groupKey(g), '')
+    for (const m of paletteMeta.filter((x) => x.group === g)) {
+      const chip = button('wf-chip wf-chip--' + GROUP_KEY[g], '')
+      chip.dataset.op = m.type
       chip.title = m.desc
       chip.draggable = true
       chip.append(elem('span', 'wf-chip__dot'), elem('span', 'wf-chip__label', m.label))
       chip.addEventListener('dragstart', (ev) => startPaletteDrag(ev, m.type))
       chip.addEventListener('dragend', endDrag)
       chip.addEventListener('click', () => {
-        const target = currentFocusList()
-        insertInto(target, target.length, makeBlock(m.type))
+        insertFromPalette(m.type)
       })
       sec.append(chip)
     }
@@ -1245,7 +1408,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     feedback.textContent = ''
   }
   function showSection(section: HTMLElement) {
-    layout.hidden = section !== layout
+    layout.hidden = section !== layout || !invalid.hidden
     help.hidden = section !== help
     ai.hidden = section !== ai
     aiBtn.setAttribute('aria-expanded', String(!ai.hidden))
@@ -1278,14 +1441,14 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       const terms = (rows: { id: string; label: string }[]) => rows.map(r => r.id + '=' + r.label).join('、')
       const target = opts.cardTarget?.()
       const schema = instructions(kind, target, [
-        'event：' + terms(kind === 'card' ? EVENT_META.filter(e => e.id === 'play') : EVENT_META),
+        'event：' + terms(events),
         'scope：' + terms(SCOPE_META[kind]),
         'target：' + terms(TARGET_META),
         'field：' + terms(FIELD_META),
       ].join('\n'))
       const raw = await generateEffects(connection, prompt.value.trim(), schema, signal)
       signal.throwIfAborted()
-      const hooks = validateHooks(raw)
+      const hooks = validateHooks(raw, kind)
       checkGenerated(hooks, kind, opts.pack, target)
       feedback.textContent = '正在校验积木…'
       await api('validate-entity', { version: 1, kind: 'hooks', data: hooks }, undefined, signal)
@@ -1308,7 +1471,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     if (destroyed || !pending.length) return
     try {
       checkGenerated(pending, kind, opts.pack, opts.cardTarget?.())
-      validateHooks([...model, ...pending])
+      validateHooks([...model, ...pending], kind)
     } catch (err) { feedback.textContent = err instanceof Error ? err.message : '追加失败。'; return }
     const first = model.length
     model.push(...pending)
@@ -1321,9 +1484,12 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   }
 
   /* ---- 新建 ---- */
-  newBtn.addEventListener('click', () => {
+  function addHook(rules: boolean) {
     showSection(layout)
-    const created = makeHook()
+    if (rules || paletteTabs.querySelector('[data-group=rule][aria-pressed=true]')) {
+      paletteTabs.querySelector<HTMLButtonElement>(rules ? '[data-group=rule]' : '[data-group=effect]')?.click()
+    }
+    const created = makeHook(rules)
     model.push(created)
     focusList = created.blocks
     commitNow()
@@ -1331,7 +1497,9 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     const cards = canvas.querySelectorAll('.wf-hook')
     const last = cards[cards.length - 1] as HTMLElement | undefined
     if (last) last.scrollIntoView({ block: 'nearest' })
-  })
+  }
+  newBtn.onclick = () => addHook(false)
+  rulesBtn.onclick = () => addHook(true)
 
   /* ---- 导入 ---- */
   let importSeq = 0
@@ -1346,7 +1514,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     const reader = new FileReader()
     reader.onload = () => {
       if (destroyed || token !== importSeq) return
-      void handleImport(reader.result)
+      void handleImport(reader.result, token)
     }
     reader.onerror = () => {
       if (destroyed || token !== importSeq) return
@@ -1355,7 +1523,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     reader.readAsText(file)
   })
 
-  async function handleImport(result: string | ArrayBuffer | null): Promise<void> {
+  async function handleImport(result: string | ArrayBuffer | null, token: number): Promise<void> {
     try {
       if (typeof result !== 'string') throw new Error('无法读取文件内容。')
       let parsed: unknown
@@ -1379,9 +1547,11 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
           throw err
         }
       }
-      if (destroyed) return
+      if (destroyed || token !== importSeq) return
+      invalid.hidden = true
+      resetPreview()
       showSection(layout)
-      model.splice(0, model.length, ...loaded)
+      model = loaded
       focusList = null
       commitNow()
       renderCanvas()
@@ -1389,7 +1559,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         `已导入 ${loaded.length} 个事件${serverOk ? '' : '（服务端校验暂不可用，已在本地校验）'}。`,
       )
     } catch (err) {
-      if (destroyed) return
+      if (destroyed || token !== importSeq) return
       opts.notify('导入失败：' + (err instanceof Error ? err.message : String(err)))
     }
   }
@@ -1397,7 +1567,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
   const ENTITY_KINDS = new Set<string>(['unit', 'country', 'card'])
   function extractHooks(parsed: unknown): Hook[] {
     // 兼容直接是 Hook 数组的文件。
-    if (Array.isArray(parsed)) return validateHooks(parsed)
+    if (Array.isArray(parsed)) return loadHooks(parsed)
     if (!isObj(parsed)) throw new Error('文件格式不是有效的效果积木文件。')
     // 独立效果积木文件的 kind 必须是 hooks，否则视为导错了文件。
     if (parsed.kind !== 'hooks') {
@@ -1406,7 +1576,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
       throw new Error(`这不是「效果积木」文件（读到的是「${label}」）。请导入由「导出」生成的效果积木文件。`)
     }
     if (!('data' in parsed)) throw new Error('文件缺少 data 字段。')
-    return validateHooks(parsed.data)
+    return loadHooks(parsed.data)
   }
 
   /* ---- 导出 ---- */
@@ -1433,20 +1603,20 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
    * ================================================================ */
 
   function isReachable(arr: Block[]): boolean {
-    const seen = (list: Block[]): boolean =>
-      list === arr ||
-      list.some((b) => {
-        if (b.op === 'if') return seen(b.then) || seen(b.else)
-        if (b.op === 'repeat' || b.op === 'each') return seen(b.body)
-        return false
-      })
-    return model.some((h) => seen(h.blocks))
+    return model.some(h => h.blocks === arr || h.blocks.some(b => containsArr(b, arr)))
   }
 
-  function currentFocusList(): Block[] {
-    if (focusList && isReachable(focusList)) return focusList
-    if (model.length === 0) model.push(makeHook())
-    return model[0].blocks
+  function insertFromPalette(type: BlockType) {
+    const rules = isRule(type)
+    const target = focusList && ruleLists.has(focusList) === rules ? focusList : model.find(h => (h.event === 'rules') === rules)?.blocks
+    const block = makeBlock(type)
+    if (target) insertInto(target, target.length, block)
+    else {
+      const hook = makeHook(rules)
+      hook.blocks.push(block)
+      model.push(hook)
+      commitStructure(() => model.pop(), hook.blocks)
+    }
   }
 
   function renderCanvas(): void {
@@ -1454,18 +1624,30 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     parentMap.clear()
     objMap.clear()
     canvas.replaceChildren()
+    newBtn.disabled = rulesBtn.disabled = aiBtn.disabled = !invalid.hidden
+    layout.hidden = !invalid.hidden
+    if (!invalid.hidden) return
 
     if (model.length === 0) {
       const empty = elem('div', 'wf-empty')
       empty.append(elem('div', 'wf-empty__title', '还没有任何效果'))
-      empty.append(elem('div', 'wf-empty__text', '点击「＋ 新建事件」开始，例如：当此单位被部署后，给己方费用 +1。'))
+      empty.append(elem('div', 'wf-empty__text', '用事件触发效果，或声明常驻规则。也可以直接点选积木库，自动创建对应分组。'))
       const b = button('wf-btn wf-btn--primary', '＋ 新建事件')
-      b.addEventListener('click', () => {
-        model.push(makeHook())
-        commitNow()
-        renderCanvas()
-      })
-      empty.append(b)
+      b.onclick = () => addHook(false)
+      const r = button('wf-btn', '＋ 常驻规则')
+      r.onclick = () => addHook(true)
+      empty.append(b, r)
+      empty.ondragover = ev => {
+        if (dragPayload?.kind !== 'new') return
+        ev.preventDefault()
+        if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+      }
+      empty.ondrop = ev => {
+        if (dragPayload?.kind !== 'new') return
+        ev.preventDefault()
+        insertFromPalette(dragPayload.type)
+        endDrag()
+      }
       canvas.append(empty)
     } else {
       model.forEach((h, i) => canvas.append(renderHook(h, i)))
@@ -1495,7 +1677,8 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
     }
     return [
       mk('事件与时机', [
-        '每个效果以一个「事件」开头，其他积木只能接在它后面，从上到下依次执行。',
+        '每个触发效果以一个「事件」开头，其他积木接在它后面，从上到下依次执行。',
+        '常驻规则单独成组，只能直接添加规则积木，不参与分支和循环。点选积木库时自动查找或新建匹配的分组。',
         '「之前」在默认行为发生前执行，任一处「阻止默认行为」即取消默认行为（已执行的积木不回滚）。',
         '「之后」在默认行为发生后执行，「阻止默认行为」此处无效。',
         '被击杀 / 被消灭 / 被毁灭：「之前」单位仍在场，「之后」单位已被移除。部署「之前」用的是尚未入场的候选单位。',
@@ -1505,7 +1688,7 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         '「己方 / 对方」是相对“挂载这段效果的一方（监听者）”而言，不随事件发起方变化；想表达“谁触发了事件”请用目标里的「事件玩家」。',
         '「任意一方」在使用同一定义的双方都有时会各触发一次；「与事件同列」按列坐标匹配，机场与防空塔不属于任何战线列。',
         '国家积木始终监听所有事件：事件方为本国 / 对手方为本国 / 任意一方为本国。',
-        '战术牌积木只监听自身被打出，无需设置作用域。',
+        '战术牌积木只监听自身打出或主动弃置，无需设置作用域。',
       ]),
       mk('目标', [
         '玩家类：己方玩家、对方玩家（相对监听者）、事件玩家（事件发起方）、所属玩家。',
@@ -1528,9 +1711,10 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
         '循环重复：把循环体执行 N 次（0～100）。遍历每个：对目标集合逐个执行循环体。',
         '给予战术牌只会发放与目标国家相符或不限国家的战术牌，专属牌错发会被忽略。',
       ]),
+      ...BLOCK_GROUPS.map(g => mk(`${g}积木`, paletteMeta.filter(m => m.group === g).map(m => `${m.label}：${m.desc}`))),
       mk('数值上限', [
         '单次抽牌最多 100 张；费用与免费部署按 ±2000 截断且最低为 0。',
-        '循环重复的次数被限制在 0～100；积木嵌套建议不超过 16 层（导入校验最多 32 层）。',
+        '循环重复的次数被限制在 0～100；积木嵌套最多 32 层，同一实体最多 4096 个积木。',
         '每次行动内的效果执行有步数与触发次数上限，超出会静默中止并写日志，不会让对局崩溃。',
       ]),
       mk('导入导出与便携', [
@@ -1551,7 +1735,6 @@ export function mountBlocks(root: HTMLElement, hooks: Hook[], opts: BlocksOption
 
   return function cleanup(): void {
     if (destroyed) return
-    flush()
     destroyed = true
     request?.abort()
     root.removeEventListener('keydown', rootKey)

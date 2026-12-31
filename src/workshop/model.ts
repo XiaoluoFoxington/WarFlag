@@ -1,5 +1,7 @@
 import type { CardDef, CountryDef, Death, EventName, Hook, Pack, Terrain, UnitDef } from '../types'
-import { IMAGE_LIMIT } from './image'
+import { migrateEntity } from '../legacy'
+import spec from '../../warflag/block-spec.json'
+import { IMAGE_LIMIT, sniffImage } from './image'
 
 export type HookKind = 'unit' | 'country' | 'card'
 
@@ -12,6 +14,7 @@ export const TARGET_LABEL: Record<CardDef['target'], string> = { none: '无需�
 export const TERRAIN_LABEL: Record<Terrain, string> = { land: '陆战线', sea: '海战线' }
 
 export const EVENT_LABEL: Record<EventName, string> = {
+  ...spec.events,
   deploy: '被部署', move: '移动', auto: '自动攻击', attack: '主动攻击', ram: '移动攻击',
   kill: '被击杀', remove: '被消灭', destroy: '被毁灭', capture: '被攻陷', defeat: '被战败',
   play: '打出战术牌', turnStart: '回合开始', income: '获取费用', draw: '抽牌', turnEnd: '回合结束',
@@ -49,9 +52,7 @@ function idList(value: unknown, unique = true): number[] {
 
 function image(value: unknown): string {
   if (typeof value !== 'string' || !value) return ''
-  // Accept only base64 raster data URIs, but never re-encode or drop a valid one.
-  if (!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+$/.test(value)) return ''
-  return value.length > IMAGE_LIMIT * 3 + 64 ? '' : value
+  return value.length > IMAGE_LIMIT * 3 + 64 || !sniffImage(value) ? '' : value
 }
 
 function matrix(value: unknown): string {
@@ -70,6 +71,10 @@ export function normalizeHooks(value: unknown): Hook[] {
   })
 }
 
+function entityHooks(kind: HookKind, raw: Record<string, unknown>): Hook[] {
+  return migrateEntity(kind, { ...raw, hooks: normalizeHooks(raw.hooks) }).hooks
+}
+
 export function applyUnitLocks(unit: UnitDef): UnitDef {
   const locked = { ...unit }
   if (locked.mode === 'tower') {
@@ -77,7 +82,7 @@ export function applyUnitLocks(unit: UnitDef): UnitDef {
     locked.movement = ''
     locked.attack = ''
     locked.targets = []
-    locked.damage = 'kill'
+    locked.damage = 'destroy'
     locked.capture = false
     locked.moves = 0
     locked.cross = false
@@ -122,9 +127,10 @@ export function normalizeUnit(raw: unknown, fallbackUid = 0): UnitDef {
   const damage = (typeof r.damage === 'string' && (damages as readonly string[]).includes(r.damage) ? r.damage : 'kill') as Death
   const unit: UnitDef = {
     uid: integer(r.uid, fallbackUid, 0, 999999),
+    country: typeof r.country === 'number' && Number.isInteger(r.country) && r.country >= 0 ? r.country : null,
     name: text(r.name, 60) || '新单位',
     description: text(r.description, 4000),
-    hooks: normalizeHooks(r.hooks),
+    hooks: entityHooks('unit', r),
     branch,
     cost: integer(r.cost, 1, 0, 9999),
     moves: integer(r.moves, 1, 0, 99),
@@ -153,9 +159,9 @@ export function normalizeCard(raw: unknown, fallbackZid = 0): CardDef {
     zid: integer(r.zid, fallbackZid, 0, 999999),
     name: text(r.name, 60) || '新战术牌',
     description: text(r.description, 4000),
-    hooks: counter ? [] : normalizeHooks(r.hooks),
+    hooks: counter ? [] : entityHooks('card', r),
     cost: integer(r.cost, 1, 0, 9999),
-    copies: integer(r.copies, 1, 1, 999),
+    copies: integer(r.copies, 1, country === null ? 1 : 0, 999),
     country,
     art: image(r.art),
     target: counter ? 'none' : target,
@@ -172,7 +178,7 @@ export function normalizeCountry(raw: unknown, fallbackCid = 0): CountryDef {
     cid: integer(r.cid, fallbackCid, 0, 999999),
     name: text(r.name, 60) || '新国家',
     description: text(r.description, 4000),
-    hooks: normalizeHooks(r.hooks),
+    hooks: entityHooks('country', r),
     fee: integer(r.fee, 0, 0, 999),
     cards: idList(r.cards, false),
     lines,

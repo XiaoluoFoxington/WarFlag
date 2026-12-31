@@ -10,8 +10,8 @@ Public API (see docs/CONTRACT.md):
 * ``validate_entity_file(obj)`` -- validate a standalone editor file
   ``{version:1, kind, data}``.
 
-The module only imports the standard library plus ``warflag.effects`` (hook
-schema validation).  It never touches the game engine.
+The module uses the standard library plus ``warflag.effects`` and ``warflag.svg``
+for hook and image validation. It never touches the game engine.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from warflag.effects import validate_hooks
+from warflag.svg import is_static_svg
 
 __all__ = [
     "validate_pack",
@@ -78,6 +79,8 @@ _COUNTRY_KEYS = (
 )
 _PACK_KEYS = ("version", "name", "description", "author", "units", "cards", "countries")
 _ENTITY_FILE_KEYS = ("version", "kind", "data")
+_STATIC = {'unit': {'unitRule', 'upgradeOf'}, 'country': {'actions'},
+           'card': {'price', 'exclude', 'excludeUnit', 'cardRule', 'blockIfMarked'}}
 
 
 # ---------------------------------------------------------------------------
@@ -144,7 +147,7 @@ def _id_list(value: Any, where: str, *, unique: bool = True) -> List[int]:
 # ---------------------------------------------------------------------------
 
 _DATA_URI_RE = re.compile(
-    r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/\r\n\t ]+={0,2})\s*$"
+    r"^data:image/(png|jpeg|webp|svg\+xml);base64,([A-Za-z0-9+/\r\n\t ]+(?:={1,2}[\r\n\t ]*)?)$"
 )
 _MAGIC = {
     "png": lambda b: b.startswith(b"\x89PNG\r\n\x1a\n"),
@@ -161,7 +164,7 @@ def _image(value: Any, where: str) -> str:
     if not match:
         raise _fail(
             where,
-            "只允许空字符串，或 base64 编码的 PNG/JPEG/WebP data URI"
+            "只允许空字符串，或 base64 编码的 PNG/JPEG/WebP/静态 SVG data URI"
             "（形如 data:image/png;base64,...）",
         )
     kind = match.group(1)
@@ -174,7 +177,9 @@ def _image(value: Any, where: str) -> str:
         raise _fail(where, "图片数据为空")
     if len(raw) > MAX_IMAGE_BYTES:
         raise _fail(where, f"图片解码后不能超过 {MAX_IMAGE_BYTES // 1024} KiB")
-    if not _MAGIC[kind](raw):
+    if kind == 'svg+xml':
+        _require(is_static_svg(raw), where, "请使用 UTF-8 静态 SVG，仅支持基本图形、文字和渐变，不含 XML 声明、脚本、样式或外部资源")
+    elif not _MAGIC[kind](raw):
         raise _fail(where, f"图片内容与声明的 {kind} 格式不符")
     return value
 
@@ -280,7 +285,9 @@ def parse_matrix(text: str, attack: bool = False) -> Dict[Optional[Tuple[int, in
 # Entity validation
 # ---------------------------------------------------------------------------
 
-def _entity_head(obj: Any, keys: Sequence[str], where: str) -> None:
+def _entity_head(obj: Any, keys: Sequence[str], where: str, kind: str) -> None:
+    if kind == 'unit' and isinstance(obj, dict) and 'country' in obj:
+        keys = (*keys, 'country')
     _exact_keys(obj, keys, where)
     _string(obj["name"], f"{where}.name", allow_empty=False, max_len=_MAX_NAME)
     _string(obj["description"], f"{where}.description", allow_empty=True, max_len=_MAX_DESC)
@@ -288,11 +295,31 @@ def _entity_head(obj: Any, keys: Sequence[str], where: str) -> None:
         validate_hooks(obj["hooks"])
     except ValueError as exc:
         raise _fail(f"{where}.hooks", str(exc))
+    for i, hook in enumerate(obj['hooks']):
+        if hook['event'] == 'rules':
+            scope = 'unit' if kind == 'unit' else 'self'
+            _require(hook['scope'] == scope and all(b['op'] in _STATIC[kind] for b in hook['blocks']),
+                     f'{where}.hooks[{i}]', '常驻规则的作用域或积木与条目类型不符')
+
+
+def _references(blocks, where, units, cards):
+    for i, block in enumerate(blocks):
+        path = f'{where}[{i}]'
+        for key, table, label in [('uid', units, '单位'), ('zid', cards, '战术牌')]:
+            if key in block:
+                _require(block[key] in table, path, f'引用了不存在的{label} ID {block[key]}')
+        for key in ('body', 'then', 'else'):
+            if key in block:
+                _references(block[key], f'{path}.{key}', units, cards)
+        for j, option in enumerate(block.get('options', [])):
+            _references(option['body'], f'{path}.options[{j}].body', units, cards)
 
 
 def _unit(obj: Any, where: str) -> Tuple[Dict[Optional[Tuple[int, int]], int],
                                           Dict[Optional[Tuple[int, int]], int]]:
-    _entity_head(obj, _UNIT_KEYS, where)
+    _entity_head(obj, _UNIT_KEYS, where, 'unit')
+    if obj.get('country') is not None:
+        _integer(obj['country'], f'{where}.country', minimum=0, maximum=_MAX_ID)
     _integer(obj["uid"], f"{where}.uid", minimum=0, maximum=_MAX_ID)
     _require(obj["branch"] in _BRANCHES, f"{where}.branch", "必须是 land / sea / air")
     _integer(obj["cost"], f"{where}.cost", minimum=0, maximum=_MAX_COST)
@@ -347,10 +374,10 @@ def _unit(obj: Any, where: str) -> Tuple[Dict[Optional[Tuple[int, int]], int],
 
 
 def _card(obj: Any, where: str) -> None:
-    _entity_head(obj, _CARD_KEYS, where)
+    _entity_head(obj, _CARD_KEYS, where, 'card')
     _integer(obj["zid"], f"{where}.zid", minimum=0, maximum=_MAX_ID)
     _integer(obj["cost"], f"{where}.cost", minimum=0, maximum=_MAX_COST)
-    _integer(obj["copies"], f"{where}.copies", minimum=1, maximum=_MAX_COPIES)
+    _integer(obj["copies"], f"{where}.copies", minimum=1 if obj['country'] is None else 0, maximum=_MAX_COPIES)
     _require(obj["country"] is None or _is_int(obj["country"]), f"{where}.country",
              "必须是 null 或国家 ID")
     if obj["country"] is not None:
@@ -365,7 +392,7 @@ def _card(obj: Any, where: str) -> None:
 
 
 def _country(obj: Any, where: str) -> None:
-    _entity_head(obj, _COUNTRY_KEYS, where)
+    _entity_head(obj, _COUNTRY_KEYS, where, 'country')
     _integer(obj["cid"], f"{where}.cid", minimum=0, maximum=_MAX_ID)
     _integer(obj["fee"], f"{where}.fee", minimum=0, maximum=_MAX_FEE)
     _id_list(obj["cards"], f"{where}.cards", unique=False)
@@ -413,14 +440,16 @@ def validate_pack(pack: Dict[str, Any]) -> None:
 
     # Units (+ derived matrices for the global invariant below).
     units: Dict[int, Dict[str, Any]] = {}
-    movable_capturers = False
+    capturers = set()
     for i, unit in enumerate(pack["units"]):
         where = f"规则包.units[{i}]"
         movement, _attack = _unit(unit, where)
         _require(unit["uid"] not in units, f"{where}.uid", f"单位 ID {unit['uid']} 重复")
         units[unit["uid"]] = unit
-        if unit["mode"] == "normal" and unit["capture"] and movement:
-            movable_capturers = True
+        owner = unit.get('country')
+        _require(owner is None or owner in cids, f'{where}.country', f'引用了不存在的国家 ID {owner}')
+        if unit["mode"] == "normal" and unit["capture"] and movement and unit['moves']:
+            capturers.add(owner)
 
     # Cards.
     zids: Dict[int, Dict[str, Any]] = {}
@@ -435,6 +464,10 @@ def validate_pack(pack: Dict[str, Any]) -> None:
              f"牌堆总数（所有战术牌数量之和）不能超过 {_MAX_DECK_TOTAL}")
 
     # Cross references.
+    for kind in ('units', 'cards', 'countries'):
+        for item in pack[kind]:
+            for i, hook in enumerate(item['hooks']):
+                _references(hook['blocks'], f"{item['name']}.hooks[{i}].blocks", units, zids)
     for i, unit in enumerate(pack["units"]):
         where = f"规则包.units[{i}]"
         for j, target in enumerate(unit["targets"]):
@@ -463,8 +496,9 @@ def validate_pack(pack: Dict[str, Any]) -> None:
 
     # Global invariants.
     _require(bool(pack["countries"]), "规则包.countries", "至少需要一个国家")
-    _require(movable_capturers, "规则包.units",
-             "至少需要一个可移动且可攻陷（mode=normal、capture=true、移动矩阵非空）的单位")
+    for cid in cids:
+        _require(None in capturers or cid in capturers, '规则包.units',
+                 f'国家 {cid} 至少需要一个可移动且可攻陷的通用或本国单位')
 
 
 def validate_entity_file(obj: Dict[str, Any]) -> None:

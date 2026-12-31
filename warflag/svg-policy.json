@@ -1,0 +1,30 @@
+{
+  "namespace": "http://www.w3.org/2000/svg",
+  "maxElements": 4096,
+  "maxDepth": 32,
+  "elements": [
+    "g", "defs", "path", "rect", "circle", "ellipse", "line", "polygon", "polyline",
+    "linearGradient", "radialGradient", "stop", "title", "desc", "text", "tspan"
+  ],
+  "attributes": [
+    {
+      "names": [
+        "version", "id", "viewBox", "preserveAspectRatio", "width", "height", "x", "y", "cx", "cy",
+        "r", "rx", "ry", "fx", "fy", "fr", "x1", "y1", "x2", "y2", "d", "points", "pathLength",
+        "fill-rule", "opacity", "fill-opacity", "stroke-opacity", "stroke-width", "stroke-linecap",
+        "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "vector-effect",
+        "gradientUnits", "spreadMethod", "offset", "stop-opacity", "paint-order", "shape-rendering",
+        "text-anchor", "dominant-baseline", "font-size", "font-family", "font-weight", "letter-spacing", "dx", "dy"
+      ],
+      "pattern": "[a-zA-Z0-9., +_%\\-]+"
+    },
+    {
+      "names": ["fill", "stroke", "color", "stop-color"],
+      "pattern": "(?:[a-zA-Z]+|#[a-fA-F0-9]{3,8}|url\\(#[a-zA-Z0-9_.-]+\\)|(?:rgba?|hsla?)\\([0-9.,% +\\-]+\\))"
+    },
+    {
+      "names": ["transform", "gradientTransform"],
+      "pattern": "(?:(?:matrix|translate|rotate|scale|skewX|skewY) *\\([0-9.,eE +\\-]+\\)[ ,]*)+"
+    }
+  ]
+}
