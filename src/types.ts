@@ -47,8 +47,9 @@ export type Action =
   | { type: 'counter'; zid: number }
   | { type: 'pass' | 'end' | 'resign' }
 export type Legal = Action & { cost: number }
-export type Command = Action | { type: 'choose'; cid: number } | { type: 'start'; opener: 'random' | Side } | { type: 'leave' | 'rematch' }
+export type Command = Action | { type: 'choose'; cid: number } | { type: 'start'; opener: 'random' | Side } | { type: 'leave' | 'rematch' } | { type: 'visibility'; public: boolean }
 export interface View {
+  public: boolean
   code: string; rev: number; you: Side; phase: 'lobby' | 'command' | 'reaction' | 'finished' | 'closed'
   players: [Player, Player | null]; online: [boolean, boolean]; turn: number; active: Side; winner: Side | null
   pieces: Piece[]; hand: number[]; deckCount: number; discard: number[]; logs: string[]; legal: Legal[]

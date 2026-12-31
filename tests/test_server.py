@@ -186,6 +186,48 @@ class ServerTestBase(unittest.TestCase):
 
 
 class LobbyTests(ServerTestBase):
+    def test_public_rooms_are_opt_in_and_only_show_open_seats(self):
+        host = self.create_room()
+        code = host['code']
+        path = f'/api/rooms/{code}'
+        def listing():
+            return self.client.get('/api/rooms').json()['rooms']
+
+        def visibility(session, rev, value):
+            return self.client.post(path + '/action', headers=self.auth(session['token']),
+                                    json={'rev': rev, 'action': {'type': 'visibility', 'public': value}})
+
+        self.assertFalse(host['view']['public'])
+        self.assertEqual(listing(), [])
+        self.assertEqual(visibility(host, 0, 'true').status_code, 400)
+        self.assertTrue(visibility(host, 0, True).json()['public'])
+        expected = [{'code': code, 'host': '房主', 'title': host['pack']['name']}]
+        self.assertEqual(listing(), expected)
+        self.assertFalse(visibility(host, 1, False).json()['public'])
+        self.assertEqual(listing(), [])
+        self.assertEqual(self.client.post(path + '/join', json={'name': '客', 'fromList': True}).status_code, 409)
+        guest = self.join(code).json()  # direct invitations still work
+        self.assertEqual(visibility(guest, 3, True).status_code, 403)
+        self.assertTrue(visibility(host, 3, True).json()['public'])
+        self.assertEqual(listing(), [])
+        for session, rev, rooms in [(guest, 4, expected), (host, 5, [])]:
+            r = self.client.post(path + '/action', headers=self.auth(session['token']),
+                                 json={'rev': rev, 'action': {'type': 'leave'}})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(listing(), rooms)
+
+    def test_public_room_persists_but_waits_for_host_after_restart(self):
+        host = self.client.post('/api/rooms', json={'name':'甲', 'pack':_demo(), 'public':True}).json()
+        code = host['code']
+        self.assertEqual(self.client.get('/api/rooms').json()['rooms'][0]['code'], code)
+        with TestClient(create_app(self.db, engine=self.fake)) as other:
+            self.assertEqual(other.get('/api/rooms').json()['rooms'], [])
+            view = other.get(f'/api/rooms/{code}/session', headers=self.auth(host['token'])).json()['view']
+            self.assertTrue(view['public'])
+            self.assertEqual(other.get('/api/rooms').json()['rooms'][0]['code'], code)
+            self.assertEqual(other.post(f'/api/rooms/{code}/join', json={'name':'乙','fromList':True}).status_code, 200)
+            self.assertEqual(other.get('/api/rooms').json()['rooms'], [])
+
     def test_create_returns_session_with_token_and_lobby_view(self):
         s = self.create_room()
         self.assertEqual(len(s["token"]), 43)

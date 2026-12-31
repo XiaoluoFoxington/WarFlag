@@ -160,6 +160,8 @@ class Battle {
   private seatMine: HTMLElement
   private seatFoe: HTMLElement
   private info: HTMLElement
+  private floating = node('aside', 'bf-floating')
+  private tapInTopHalf = false
   private events: BattleEvents
   private tabs = node('div', 'bf-tabs')
   private reserves = node('section', 'bf-reserves')
@@ -175,6 +177,7 @@ class Battle {
   private columns = 3
   private rows = 2
   private hover: Sel = null
+  private compact = matchMedia('(orientation:portrait), (max-width:550px)')
 
   constructor(root: HTMLElement, ctx: BattleContext, initial: View) {
     this.ctx = ctx
@@ -211,7 +214,18 @@ class Battle {
     this.handTray = node('div', 'bf-tray bf-hand')
     this.deployTray = node('div', 'bf-tray bf-deploy')
     this.reserves.append(this.tabs, this.handTray, this.deployTray)
-    this.frame.append(head, intel, boardArea, report, this.reserves, this.actionBar, this.overlay)
+    this.floating.hidden = true
+    this.floating.setAttribute('aria-label', '作战情报')
+    this.frame.append(head, intel, boardArea, report, this.reserves, this.actionBar, this.floating, this.overlay)
+    // Capture before selection replaces the clicked DOM node. No backdrop: a
+    // valid destination outside the panel should act on the very first tap.
+    this.frame.addEventListener('click', event => {
+      if (!(event.target instanceof Element) || this.floating.contains(event.target)) return
+      if (!event.target.closest('.bf-tray button')) this.floating.hidden = true
+      const rect = event.target.getBoundingClientRect()
+      const y = event.detail ? event.clientY : rect.top + rect.height / 2
+      this.tapInTopHalf = y < window.innerHeight / 2
+    }, true)
     root.append(this.frame)
     this.events = new BattleEvents(report, ctx.pack, initial, ctx.started)
     this.onKey = (event) => {
@@ -219,6 +233,7 @@ class Battle {
     }
     document.addEventListener('keydown', this.onKey)
     this.ro = new ResizeObserver(() => {
+      if (!this.floating.hidden) this.floatDetails()
       const { width, height } = this.reserves.getBoundingClientRect()
       const cols = Math.max(2, Math.min(5, Math.floor((width - 6) / 70)))
       const rows = height >= 166 ? 2 : 1
@@ -230,6 +245,7 @@ class Battle {
       }
     })
     this.ro.observe(this.reserves)
+    this.ro.observe(this.frame)
     this.render()
   }
 
@@ -440,6 +456,7 @@ class Battle {
 
   private closeDock() {
     this.frame.classList.remove('bf-report-open')
+    this.floating.hidden = true
     this.hover = null
   }
 
@@ -456,6 +473,7 @@ class Battle {
     this.renderInfo()
     this.renderActions()
     this.renderOverlay()
+    if (!this.sel) this.floating.hidden = true
   }
 
   private renderHead() {
@@ -468,12 +486,20 @@ class Battle {
       node('span', `bf-chip${this.view.active === this.view.you ? ' bf-chip-live' : ''}`, whose),
     )
     const count = this.foe?.handCount ?? 0
-    const back = artOf(this.countryOf(this.foeSide)?.back, 'back', this.foeSide)
     const fan = node('div', 'bf-fan')
-    for (let i = 0; i < Math.min(count, 6); i++) fan.append(img(back, 'bf-back'))
+    for (let i = 0; i < Math.min(count, 6); i++) fan.append(this.opponentBack())
     this.foeHand.replaceChildren(node('div', 'bf-sector', `敌方手牌  /  ${count}`), fan)
     this.deck.replaceChildren(img(emblem('back', 0), 'bf-back'), node('strong', '', `牌堆  /  ${this.view.deckCount}`))
     this.headMeta.title = this.ctx.pack.name
+  }
+
+  // Deliberately independent of the local hand, card definitions and discards.
+  private opponentBack() {
+    const country = this.countryOf(this.foeSide)
+    const back = img(artOf(country?.back, 'back', country?.cid ?? this.foeSide), 'bf-back')
+    back.alt = `${country?.name ?? '对方'}牌背`
+    back.draggable = false
+    return back
   }
 
   private renderSeat(seat: HTMLElement, side: Side) {
@@ -517,13 +543,19 @@ class Battle {
 
     const right = node('div', 'bf-seat-right')
     right.append(fee, lostWrap)
-    if (!isMe) right.append(node('span', 'bf-mobile', `手牌 ${player?.handCount ?? 0}`))
+    if (!isMe) {
+      const count = player?.handCount ?? 0
+      const backs = node('span', 'bf-mobile bf-mobile-backs')
+      if (count) backs.append(this.opponentBack())
+      backs.append(node('span', '', `手牌 ${count}`))
+      right.append(backs)
+    }
     else right.append(node('span', 'bf-mobile', `牌堆 ${this.view.deckCount}`))
     head.append(portrait, vitals, right)
     seat.append(head)
   }
 
-  /** 机场 + 防空塔 条，紧贴棋盘上下沿。 */
+  /** Only the two airfield slots sit outside the map. */
   private renderStrips(host: HTMLElement, side: Side) {
     host.replaceChildren()
     host.classList.toggle('bf-strips-me', side === this.view.you)
@@ -535,16 +567,26 @@ class Battle {
       this.fillSlot(box, pos, 'air')
       air.append(box)
     }
-    const towers = node('div', 'bf-strip bf-strip-tower')
-    towers.append(node('span', 'bf-strip-label', '防空塔'))
+    host.append(air)
+  }
+
+  private towerLine(side: Side) {
+    const towers = node('div', `bf-towerline ${side === this.view.you ? 'bf-home-line' : 'bf-away-line'}`)
     for (let column = 0; column < 5; column++) {
       const x = this.view.you === 0 ? column : 4 - column
       const pos = 44 + 5 * side + x
+      const occupied = this.piecesAt(pos).length > 0
+      if (!occupied && (this.terrainFor(x, side) !== 'land' || this.lostSet(side).has(x))) continue
       const box = node('div', 'bf-towerslot')
+      box.style.gridColumn = String(column + 1)
       this.fillSlot(box, pos, 'tower')
+      if (!occupied && !this.selectedDeployAt(pos)) {
+        box.tabIndex = -1
+        box.setAttribute('aria-hidden','true')
+      }
       towers.append(box)
     }
-    host.append(air, towers)
+    return towers
   }
 
   private fillSlot(host: HTMLElement, pos: number, kind: 'air' | 'tower') {
@@ -711,7 +753,7 @@ class Battle {
         board.append(cell)
       }
     }
-    this.boardWrap.replaceChildren(board)
+    this.boardWrap.replaceChildren(board, this.towerLine(this.foeSide), this.towerLine(this.view.you))
   }
 
   private preview(el: HTMLElement, choice: Sel) {
@@ -737,7 +779,7 @@ class Battle {
     this.page = Math.min(this.page, pages - 1)
     this.tabs.replaceChildren()
     for (const key of ['hand','units'] as const) {
-      const label = key === 'hand' ? `手牌 ${this.view.hand.length}` : `单位 ${this.idx.deploys.size}`
+      const label = key === 'hand' ? `我的手牌 ${this.view.hand.length}` : `单位 ${this.idx.deploys.size}`
       const tab = btn(label, () => {
         this.tab = key; this.page = 0; this.sel = null; this.closeDock(); this.render()
       }, 'bf-tab')
@@ -764,7 +806,11 @@ class Battle {
       const unit = hand ? undefined : this.unit(id)
       const selected = hand ? this.sel?.kind === 'hand' && this.sel.zid === id : this.sel?.kind === 'deploy' && this.sel.uid === id
       const choice: Sel = hand ? { kind:'hand', zid:id } : { kind:'deploy', uid:id }
-      const chip = btn('', () => { this.sel = selected ? null : choice; this.closeDock(); this.render() }, hand ? 'bf-card' : 'bf-unitcard')
+      const chip = btn('', () => {
+        const reopen = this.compact.matches && this.floating.hidden
+        this.sel = selected && !reopen ? null : choice
+        this.closeDock(); this.render(); this.floatDetails()
+      }, hand ? 'bf-card' : 'bf-unitcard')
       chip.setAttribute('aria-pressed', String(selected))
       this.preview(chip, choice)
       if (card) {
@@ -798,6 +844,46 @@ class Battle {
 
   private showInfo() {
     this.openDialog(this.sel ? '作战情报' : '地图图例', body => body.append(this.details(this.sel)))
+  }
+
+  private floatDetails() {
+    if (!this.sel || !this.compact.matches) { this.floating.hidden = true; return }
+    const close = btn('×', () => { this.floating.hidden = true }, 'bf-float-btn')
+    close.setAttribute('aria-label','关闭作战情报')
+    this.floating.dataset.edge = this.tapInTopHalf ? 'bottom' : 'top'
+    const content = this.details(this.sel)
+    const head = node('header', 'bf-float-head')
+    const title = content.querySelector('.bf-info-banner')
+    if (title) head.append(title)
+    head.append(close)
+    const viewport = node('div', 'bf-float-body')
+    viewport.append(content)
+    this.floating.replaceChildren(head, viewport)
+    this.floating.hidden = false
+    if (!viewport.clientWidth) return
+
+    // Let long descriptions flow into additional columns. Show just one at a
+    // time, with a fixed heading so even the last page can be dismissed.
+    const room = Math.floor(this.frame.clientHeight * 0.45) - head.offsetHeight - 28
+    if (content.offsetHeight <= room) return
+    content.classList.add('bf-pages')
+    content.style.height = `${room}px`
+    const width = viewport.clientWidth
+    const pages = Math.round(content.scrollWidth / width)
+    if (pages <= 1) return
+    let current = 0
+    const counter = node('small')
+    const show = (page: number) => {
+      current = (page + pages) % pages
+      counter.textContent = `${current+1}/${pages}`
+      content.style.transform = `translateX(${-100 * current}%)`
+    }
+    const prev = btn('‹', () => show(current-1), 'bf-float-btn')
+    const next = btn('›', () => show(current+1), 'bf-float-btn')
+    prev.setAttribute('aria-label','上一页情报')
+    next.setAttribute('aria-label','下一页情报')
+    close.before(prev, counter, next)
+    show(0)
   }
 
   private renderInfo() {
@@ -879,7 +965,6 @@ class Battle {
       box.append(node('span', 'bf-meta', '攻击范围'), matrixView(flip ? rotate(attackGrid) : attackGrid, 'bf-matrix-attack'))
       matrices.append(box)
     }
-    if (matrices.childNodes.length) wrap.append(matrices)
 
     const state = node('div', 'bf-flags')
     const movesLeft = piece.attacked ? 0 : Math.max(0, unit.moves - piece.moved)
@@ -922,6 +1007,7 @@ class Battle {
         : '该单位本回合已无法行动（或不在攻击范围）'))
       wrap.append(hint)
     }
+    if (matrices.childNodes.length) wrap.append(matrices)
     return wrap
   }
 
@@ -932,7 +1018,10 @@ class Battle {
     const title = node('div', 'bf-info-title')
     title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
     banner.append(title)
-    wrap.append(banner, node('p', 'bf-desc', unit.description), node('p', 'bf-hint', '点击高亮格部署。标为「前推」的格子会向前推友军；「登舰」表示部署到运输舰内。'))
+    const hint = unit.mode === 'tower' ? '点己方陆地战线与前线交界处的高亮塔位部署。'
+      : unit.branch === 'air' ? '点击己方机场的高亮格部署。'
+        : '点击高亮格部署。「前推」会向前推友军；「登舰」表示部署到运输舰内。'
+    wrap.append(banner, node('p', 'bf-desc', unit.description), node('p', 'bf-hint', hint))
     if (piece) wrap.append(node('p', 'bf-meta', `位于 ${this.posLabel(piece.pos)}`))
     return wrap
   }
@@ -980,7 +1069,7 @@ class Battle {
     if (phase === 'reaction' && pending) hint = `${this.idx.passLegal ? '选择反制牌' : '等待反制'} · ${this.card(pending.zid)?.name}`
     if (phase === 'finished') hint = you === 0 ? '本局结束' : '等待房主开启下一局'
     const buttons = node('div', 'bf-action-buttons')
-    buttons.append(btn(selected ? '属性' : '图例', () => this.showInfo(), 'bf-btn bf-ghost'))
+    buttons.append(btn(selected ? '属性' : '图例', () => this.showInfo(), `bf-btn bf-ghost${selected ? ' bf-inspect' : ''}`))
     if (phase !== 'finished') buttons.append(btn('投降', () => this.confirmResign(), 'bf-btn bf-ghost bf-resign'))
     else if (you === 0 && this.resultDismissed) buttons.append(this.rematchButton())
     if (play) buttons.append(btn(`${play.type === 'counter' ? '反制' : '打出'}（${this.costLabel(play.cost)}）`, () => this.sendLegal(play), 'bf-btn bf-primary'))
@@ -1091,6 +1180,7 @@ class Battle {
     this.closeDock()
     for (const dialog of this.dialogs) dialog.close()
     this.render()
+    this.floatDetails()
   }
 
   /** 同一目标格存在“移动攻击 / 主动攻击”两种合法动作时的选择弹窗。 */

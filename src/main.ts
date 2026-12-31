@@ -74,6 +74,48 @@ function inputField(parent: HTMLElement,label: string, placeholder: string, valu
 }
 
 type Mode = 'create'|'join'|'resume'
+type PublicRoom = { code:string; host:string; title:string }
+
+function publicRooms(parent: HTMLElement, join: (code:string)=>void) {
+  const directory = el('section','wf-directory'), header = el('header','wf-split')
+  const list = el('div','wf-room-list'), refresh = button('刷新',()=>load(),'wf-link')
+  const controller = new AbortController()
+  let previous = '', timer = 0
+  header.append(el('h2','','公开房间'),refresh)
+  directory.append(header, list)
+  parent.append(directory)
+  async function load() {
+    if (refresh.disabled || controller.signal.aborted) return
+    clearTimeout(timer)
+    refresh.disabled = true
+    try {
+      const {rooms} = await api<{rooms:PublicRoom[]}>('rooms',undefined,undefined,controller.signal)
+      const signature = JSON.stringify(rooms)
+      if (signature === previous) return
+      previous = signature
+      list.replaceChildren()
+      if (!rooms.length) list.append(el('p','wf-hint','暂无公开房间。也可以输入房间码加入。'))
+      const local = tickets()
+      for (const room of rooms) {
+        const seat = local.find(t=>t.code===room.code)
+        const item = button('',()=>seat ? historyScreen() : join(room.code),'wf-public-entry')
+        const caption = el('span')
+        caption.append(el('strong','',room.host),el('small','wf-hint',room.title || '未命名规则'))
+        item.append(caption,el('code','',room.code),el('b','',seat ? '已入座' : '加入 →'))
+        list.append(item)
+      }
+    } catch {
+      previous = ''
+      list.replaceChildren(el('p','wf-error','无法获取房间列表，请稍后刷新。'))
+    } finally {
+      refresh.disabled = false
+      if (!controller.signal.aborted) timer = window.setTimeout(load,5000)
+    }
+  }
+  cleanup = () => { controller.abort(); clearTimeout(timer) }
+  void load()
+}
+
 async function roomForm(mode: Mode, selected?: string) {
   const screen = shell(mode==='resume'?historyScreen:home)
   const form = el('form','wf-form')
@@ -86,6 +128,8 @@ async function roomForm(mode: Mode, selected?: string) {
   const token = restoring ? inputField(form,'个人恢复码','仅在自己信任的设备使用','',160) : null
   if (token) token.type = 'password'
   const select = el('select','wf-input')
+  const visibility = el('input'); visibility.type = 'checkbox'
+  let listedCode = ''
   const submit = el('button','wf-btn wf-primary',creating?'创建并选国家':restoring?'恢复对局':'加入房间')
   submit.type = 'submit'
   const message = el('p','wf-error'); message.setAttribute('role','alert')
@@ -103,9 +147,22 @@ async function roomForm(mode: Mode, selected?: string) {
       if (!select.value) return notify('请先选择一份规则。')
       try { const pack = await selectedPack(select.value); await validate(pack); if (screen.isConnected) catalog(pack) } catch(e){report(e)}
     },'wf-link'))
-    form.append(field,tips,el('p','wf-hint','房间将使用此刻的规则副本。对手无需提前导入，对局中不能更改规则。'))
+    const publish = el('label','wf-visibility')
+    publish.append(visibility,el('strong','','公开房间'),el('small','','允许本服务上的玩家从列表直接加入'))
+    form.append(field,tips,el('p','wf-hint','房间使用当前规则副本，对手无需提前导入。'),publish)
   } else form.append(el('p','wf-hint',restoring?'游戏进度保存在房主电脑上。请使用原房主的游戏地址。':'请确认已连接房主所在的局域网。已有席位？请从「继续对局」进入。'))
   form.append(message,submit)
+  if (mode==='join' && code && name) {
+    const layout = el('div','wf-join-layout')
+    screen.append(layout); layout.append(form)
+    code.oninput = () => { listedCode = '' }
+    publicRooms(layout, roomCode => {
+      if (submit.disabled) return
+      code.value = listedCode = roomCode
+      if (!name.value.trim()) { name.focus(); name.reportValidity(); return }
+      form.requestSubmit()
+    })
+  }
   form.onsubmit = async event => {
     event.preventDefault(); if (submit.disabled) return
     submit.disabled = true; message.textContent = ''
@@ -113,9 +170,9 @@ async function roomForm(mode: Mode, selected?: string) {
       const player = name?.value.trim()
       if (name && !player) throw new Error('请输入玩家名。')
       if (code && !/^[a-z0-9]+$/i.test(code.value.trim())) throw new Error('请检查房间码。')
-      const session = creating ? await api<Session>('rooms',{name:player,pack:await selectedPack(select.value)})
+      const session = creating ? await api<Session>('rooms',{name:player,pack:await selectedPack(select.value),public:visibility.checked})
         : restoring ? await resume(code!.value,token!.value)
-          : await api<Session>(`${pathFor(code!.value)}/join`,{name:player})
+          : await api<Session>(`${pathFor(code!.value)}/join`,{name:player,fromList:listedCode===code!.value})
       try { if(player) localStorage.setItem(nameKey,player) } catch { /* seat fallback */ }
       inviteCode = ''
       if (screen.isConnected) enter(session)
@@ -201,8 +258,13 @@ function lobby(screen:HTMLElement, session:Session, view:View, send:(action:Comm
   const head = el('div','wf-split'), tools = el('div','wf-row')
   const origin = addresses[0] || location.origin
   const invite = `${origin.replace(/\/$/,'')}/?join=${encodeURIComponent(view.code)}`
+  if (host) {
+    const toggle = button(view.public?'公开中 · 改为私密':'私密 · 设为公开',()=>send({type:'visibility',public:!view.public}).catch(()=>{}),'wf-btn wf-visibility')
+    toggle.setAttribute('aria-pressed', String(view.public))
+    tools.append(toggle)
+  }
   tools.append(button('查看规则',()=>catalog(pack)),button('复制邀请链接',()=>copy(invite),'wf-btn wf-primary'))
-  head.append(heading('ROOM / 准备室',`房间 ${view.code}`),tools)
+  head.append(heading(view.public?'ROOM / 公开准备室':'ROOM / 私密准备室',`房间 ${view.code}`),tools)
   room.append(head,el('p','wf-hint', `${pack.name}　·　将 ${origin} 和房间码分享给同一局域网的对手。`))
   const players = el('div','wf-players')
   view.players.forEach((player,i)=>{

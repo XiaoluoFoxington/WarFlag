@@ -35,7 +35,7 @@ from typing import Any, Callable
 from fastapi import Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .storage import Storage
@@ -145,10 +145,12 @@ def _lan_ips() -> list[str]:
 class RoomCreate(BaseModel):
     name: str
     pack: dict
+    public: StrictBool = False
 
 
 class JoinBody(BaseModel):
     name: str
+    fromList: StrictBool = False
 
 
 class ActionBody(BaseModel):
@@ -319,6 +321,7 @@ def create_app(
             view.setdefault("deckCount", 0)
             view.setdefault("winner", None)
         view["code"] = room["code"]
+        view["public"] = room["public"]
         view["rev"] = room.get("rev", 0)
         # A slow client may skip both the result and the next lobby in a poll.
         view["matchRev"] = game.get("matchRev", 0) if game else 0
@@ -364,6 +367,17 @@ def create_app(
         # out with a stale revision. Every real state write stays rev-strict.
         if kind != "choose" and rev != room.get("rev", 0):
             raise HTTPException(status_code=409, detail="状态已更新，请刷新后重试")
+
+        if kind == "visibility":
+            if seat != 0:
+                raise HTTPException(status_code=403, detail="只有房主可以更改公开状态")
+            if status != "lobby":
+                raise HTTPException(status_code=409, detail="只能在准备室更改公开状态")
+            if not isinstance(action.get('public'), bool):
+                raise HTTPException(status_code=400, detail="公开状态无效")
+            room['public'] = action['public']
+            room['rev'] += 1
+            return
 
         if kind == "choose":
             if status != "lobby":
@@ -568,6 +582,13 @@ def create_app(
         return {"ok": True}
 
     # -- API: rooms --------------------------------------------------------
+    @app.get('/api/rooms')
+    def api_list_rooms() -> JSONResponse:
+        now = time.time()
+        rooms = [r for r in store.public_lobbies()
+                 if now - presence.get((r['code'], 0), 0) <= runtime['presence']]
+        return JSONResponse({'rooms': rooms}, headers={'Cache-Control': 'no-store'})
+
     @app.post("/api/rooms")
     def api_create(body: RoomCreate) -> dict:
         name = _clean_name(body.name)
@@ -579,6 +600,7 @@ def create_app(
             "created": now,
             "updated": now,
             "pack": body.pack,
+            "public": body.public,
             "status": "lobby",
             "rev": 0,
             "seats": [
@@ -621,6 +643,8 @@ def create_app(
         def fn(room: dict) -> None:
             if room.get("status") != "lobby":
                 raise HTTPException(status_code=410, detail="房间已开始或已关闭")
+            if body.fromList and (not room['public'] or not _seat_online(room, 0)):
+                raise HTTPException(status_code=409, detail="房间已不再公开或房主已离线")
             seats = room["seats"]
             if seats[1].get("joined"):
                 raise HTTPException(status_code=409, detail="房间已满")

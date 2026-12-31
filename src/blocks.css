@@ -36,12 +36,13 @@
 .wf-help__list li::marker {color:var(--bk-gold)}
 
 /* Compact tabbed palette, also usable with a finger. */
-.wf-blocks__palette {display:grid; grid-template-columns:minmax(0,1fr); gap:8px; background:#ffffff04; border-block:1px solid var(--bk-line); padding:9px 0}
+.wf-blocks__palette {display:grid; grid-template-columns:minmax(0,1fr); background:var(--bk-inset); border:1px solid var(--bk-line)}
+.wf-palette__tabs {gap:0; background:#252b28; box-shadow:inset 0 -1px var(--bk-line)}
 .wf-palette__title, .wf-canvas__count, .wf-picker__group-title, .wf-branch__label {font:600 12px/1.5 var(--mono, monospace); color:var(--bk-gold); letter-spacing:.08em}
-.wf-palette__title {margin-right:6px}
-.wf-blocks .wf-palette__tab {background:transparent; border:1px solid transparent; color:var(--bk-muted); padding:4px 12px; min-height:30px}
-.wf-blocks .wf-palette__tab[aria-pressed=true] {border-bottom-color:var(--bk-gold); color:var(--bk-gold); background:#efbd6b12}
-.wf-palette__group {display:flex; flex-wrap:wrap; gap:6px}
+.wf-palette__title {padding-inline:8px}
+.wf-blocks .wf-palette__tab {background:transparent; border:0; border-inline:1px solid var(--bk-line); border-radius:0; color:var(--bk-muted); padding:4px 12px; min-height:34px}
+.wf-blocks .wf-palette__tab[aria-pressed=true],.wf-blocks .wf-palette__tab[aria-pressed=true]:hover {color:var(--bk-gold); background:var(--bk-inset); border-color:var(--bk-line)}
+.wf-palette__group {display:flex; flex-wrap:wrap; gap:6px; padding:8px}
 .wf-blocks .wf-chip {display:flex; align-items:center; justify-content:center; gap:6px; cursor:grab; padding:5px 10px}
 .wf-chip__dot {width:5px; height:5px; background:var(--bk-effect)}
 .wf-chip--logic .wf-chip__dot {background:var(--bk-logic)}

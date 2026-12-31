@@ -16,6 +16,7 @@ Design goals, driven by the review of the first revision:
 Layout::
 
     rooms(code PK, created, updated, rev, status)
+    public_rooms(code PK, title)       -- opt-in; older rooms remain private
     packs(code PK, data)              -- immutable after creation
     games(code PK, data)              -- written when a game starts / changes
     seats(code, seat, name, cid, token_hash, joined, last_seen)
@@ -66,6 +67,10 @@ CREATE TABLE IF NOT EXISTS seats(
     PRIMARY KEY(code, seat)
 );
 CREATE INDEX IF NOT EXISTS rooms_updated ON rooms(updated);
+CREATE TABLE IF NOT EXISTS public_rooms(
+    code TEXT PRIMARY KEY,
+    title TEXT NOT NULL
+);
 """
 
 
@@ -97,7 +102,8 @@ class _Tx:
 
     def snapshot(self) -> dict | None:
         row = self.conn.execute(
-            "SELECT created, updated, rev, status FROM rooms WHERE code=?", (self.code,)
+            "SELECT created, updated, rev, status, code IN (SELECT code FROM public_rooms) AS public "
+            "FROM rooms WHERE code=?", (self.code,)
         ).fetchone()
         if row is None:
             return None
@@ -113,6 +119,7 @@ class _Tx:
             "updated": row["updated"],
             "rev": int(row["rev"]),
             "status": row["status"],
+            "public": bool(row["public"]),
             "pack": _loads(pack_row["data"]) if pack_row else None,
             "game": _loads(game_row["data"]) if game_row else None,
             "seats": self._seats(),
@@ -147,6 +154,11 @@ class _Tx:
             "UPDATE rooms SET rev=?, status=?, updated=? WHERE code=?",
             (int(room["rev"]), room["status"], float(room["updated"]), self.code),
         )
+        if room.get('public') and room['status'] != 'closed':
+            self.conn.execute('INSERT OR IGNORE INTO public_rooms VALUES (?,?)',
+                              (self.code, room['pack'].get('name', '')))
+        else:
+            self.conn.execute('DELETE FROM public_rooms WHERE code=?', (self.code,))
         game = room.get("game")
         if game is not None:
             self.conn.execute(
@@ -234,6 +246,8 @@ class Storage:
                 conn.execute(
                     "INSERT INTO packs(code, data) VALUES(?,?)", (code, _dumps(room["pack"]))
                 )
+                if room.get('public'):
+                    conn.execute('INSERT INTO public_rooms VALUES (?,?)', (code, room['pack'].get('name', '')))
                 for idx, seat in enumerate(room.get("seats", [])[:SEATS]):
                     conn.execute(
                         "INSERT INTO seats(code, seat, name, cid, token_hash, joined, last_seen) "
@@ -258,6 +272,18 @@ class Storage:
                 conn.close()
 
     # -- lightweight reads --------------------------------------------------
+    def public_lobbies(self) -> list[dict]:
+        """Expose only open seats and short labels, never pack or game documents."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute('''
+                SELECT r.code, h.name AS host, p.title
+                FROM public_rooms p JOIN rooms r ON r.code=p.code
+                JOIN seats h ON h.code=r.code AND h.seat=0 AND h.joined=1
+                JOIN seats g ON g.code=r.code AND g.seat=1 AND g.joined=0
+                WHERE r.status='lobby' ORDER BY r.updated DESC, r.code
+            ''').fetchall()
+        return [dict(row) for row in rows]
+
     def revision(self, code: str) -> tuple[int, str] | None:
         """Cheap poll probe: current revision and status only."""
         with closing(self._connect()) as conn:
@@ -315,7 +341,8 @@ class Storage:
             # Revision, seats and game must reflect a single committed move.
             conn.execute('BEGIN')
             row = conn.execute(
-                "SELECT created, updated, rev, status FROM rooms WHERE code=?", (code,)
+                "SELECT created, updated, rev, status, code IN (SELECT code FROM public_rooms) AS public "
+                "FROM rooms WHERE code=?", (code,)
             ).fetchone()
             if row is None:
                 return None
@@ -328,6 +355,7 @@ class Storage:
                 "updated": row["updated"],
                 "rev": int(row["rev"]),
                 "status": row["status"],
+                "public": bool(row["public"]),
                 "pack": None,
                 "game": _loads(game_row["data"]) if game_row else None,
                 "seats": _Tx(conn, code)._seats(),
@@ -343,7 +371,7 @@ class Storage:
     # -- maintenance --------------------------------------------------------
     def delete_room(self, code: str) -> None:
         with self._write_lock, closing(self._connect()) as conn:
-            for table in ("seats", "games", "packs", "rooms"):
+            for table in ("seats", "games", "packs", "public_rooms", "rooms"):
                 conn.execute(f"DELETE FROM {table} WHERE code=?", (code,))
 
     def list_codes(self) -> list[dict]:

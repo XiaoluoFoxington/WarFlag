@@ -190,12 +190,25 @@ async function run() {
   await workshop(a)
   await btn(a,'开房').first().click()
   await a.getByPlaceholder('输入玩家名').fill('青方')
+  await a.getByRole('checkbox',{name:/公开房间/}).check()
   await btn(a,'创建并选国家').click()
   await a.locator('.wf-country').first().waitFor()
   const ta=await seat(a)
+  await btn(a,'公开中 · 改为私密').click()
+  await btn(a,'私密 · 设为公开').waitFor()
   await b.goto(`${url}/?join=${ta.code}`)
-  await b.getByPlaceholder('输入玩家名').fill('赤方')
+  await b.getByPlaceholder('输入房主分享的房间码').waitFor()
+  assert.equal(await b.getByPlaceholder('输入房主分享的房间码').inputValue(), ta.code)
+  await btn(b,'← 返回').tap()
   await btn(b,'加入房间').tap()
+  await b.getByText(/暂无公开房间/).waitFor()
+  await btn(a,'私密 · 设为公开').click()
+  await btn(a,'公开中 · 改为私密').waitFor()
+  await btn(b,'刷新').tap()
+  await b.locator('.wf-public-entry').getByText(ta.code).waitFor()
+  await b.getByPlaceholder('输入玩家名').fill('赤方')
+  await shot(b,'public-list')
+  await b.locator('.wf-public-entry').tap()
   await b.locator('.wf-country').last().tap()
   await a.locator('.wf-seat').last().getByText('青空自治领').waitFor()
   await a.locator('.wf-country').first().click()
@@ -214,6 +227,13 @@ async function run() {
   assert.equal(host.active,0)
   assert.equal(host.you,0); assert.equal(guest.you,1)
   assert.ok(!('hand' in host.players[1]) && !('deck' in guest))
+  const demo = await (await fetch(url+'/api/demo')).json()
+  for (const [p,view] of [[a,host],[b,guest]]) {
+    const foe = view.players[1-view.you]
+    const back = demo.countries.find(c=>c.cid===foe.cid).back
+    assert.ok(back && await p.locator('.bf-back:visible:not(.bf-deck .bf-back)').evaluateAll((images,src)=>
+      images.length>0 && images.every(img=>img.src===src && getComputedStyle(img).filter==='none'), back))
+  }
   const [active,idle] = host.active ? [tb,ta]:[ta,tb]
   const before = await api(active)
   const deploy = before.legal.find(cmd=>cmd.type==='deploy' && cmd.uid===0 && cmd.pos<40)
@@ -258,7 +278,27 @@ async function run() {
   const sea=v.active===0?38:4, forward=v.active===0?-5:5
   const shore=sea+forward+(v.active===0?1:-1)
   const cell=pos=>playing.locator(`.bf-cell[data-pos="${pos}"]`)
+  await b.locator(`[data-piece="${move.id}"]`).first().tap()
+  const float = b.locator('.bf-floating')
+  await float.waitFor()
+  assert.ok(await float.evaluate(el=>el.getBoundingClientRect().top>=innerHeight/2))
+  await shot(b,'portrait-enemy')
+  await b.setViewportSize({width:320,height:568})
+  await btn(b,'下一页情报').tap()
+  await shot(b,'portrait-page-two')
+  assert.ok(await float.evaluate(el=>{
+    const panel=el.getBoundingClientRect(), matrix=el.querySelector('.bf-matrices').getBoundingClientRect()
+    return panel.top>=innerHeight/2 && matrix.left>=panel.left && matrix.right<=panel.right && matrix.bottom<=panel.bottom
+  }))
+  await btn(b,'上一页情报').tap()
+  await b.setViewportSize({width:390,height:844})
+  await b.locator('.bf-head-meta').tap()
+  await float.waitFor({state:'hidden'})
   await choose('.bf-unitcard[data-uid="5"]')
+  assert.ok(await float.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight/2))
+  assert.equal(await btn(b,'属性').count(),0)
+  await btn(b,'关闭作战情报').tap()
+  await float.waitFor({state:'hidden'})
   const fleet=await action('deploy',cell(sea))
   const ship=fleet.pieces.find(pc=>pc.pos===sea)
   await choose('.bf-unitcard[data-uid="0"]')
@@ -332,8 +372,24 @@ async function run() {
   assert.equal((await api(tb)).active,1)
   assert.equal((await api(ta)).pieces.length,1)
   assert.equal((await seat(b)).code,ta.code)
+  const tower = demo.units.find(unit=>unit.mode==='tower')
+  await choose(`.bf-unitcard[data-uid="${tower.uid}"]`)
+  const target = b.locator('.bf-home-line .bf-slot-deploy').first()
+  const pos = Number(await target.getAttribute('data-pos'))
+  await shot(b,'tower-deploy')
+  await action('deploy',target)
+  await a.locator('.bf-away-line .bf-slot-filled').waitFor()
+  for (const [p,edge] of [[a,0.25],[b,0.75]]) {
+    const box = await p.locator('.bf-board').boundingBox()
+    const slot = await p.locator(`.bf-towerslot[data-pos="${pos}"]`).boundingBox()
+    const x = (pos-44)%5
+    assert.ok(Math.abs(slot.y+slot.height/2-(box.y+box.height*edge))<2)
+    assert.ok(Math.abs(slot.x+slot.width/2-(box.x+box.width*((p===a?x:4-x)+0.5)/5))<2)
+    assert.equal(await p.locator('.bf-strips .bf-towerslot').count(),0)
+  }
+  await shot(a,'tower-board')
   assert.deepEqual(errors,[])
-  console.log('UI: workshop, mocked AI, joins, deployment, movement, embark, sail, disembark, card reveal, reports, responsive layouts, restart, recovery and rematch passed.')
+  console.log('UI: workshop, mocked AI, invites, public rooms, card backs, portrait details, mirrored towers, gameplay, reports, restart, recovery and rematch passed.')
 }
 try {await run()}
 catch(e) {

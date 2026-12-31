@@ -69,10 +69,10 @@ export function catalog(pack: Pack) {
   const {body} = dialog(pack.name || '规则详情')
   body.append(el('p','wf-hint',pack.description || '暂无说明'))
   if (pack.author) body.append(el('p','wf-meta',`作者 / ${pack.author}`))
-  const tabs = el('div','wf-row'), list = el('div','wf-catalog')
+  const tabs = el('div','wf-catalog-tabs'), list = el('div','wf-catalog')
   const group = [pack.countries,pack.units,pack.cards]
   const render = (index: number) => {
-    Array.from(tabs.children).forEach((tab,i)=>tab.classList.toggle('wf-primary', i===index))
+    Array.from(tabs.children).forEach((tab,i)=>tab.setAttribute('aria-pressed', String(i===index)))
     list.replaceChildren()
     const entries = group[index]
     if (!entries.length) list.append(el('p','wf-hint','这份规则没有此类条目。'))
@@ -96,7 +96,8 @@ export function catalog(pack: Pack) {
     }
   }
   ;['国家','单位','战术牌'].forEach((name,i)=>tabs.append(button(`${name} ${group[i].length}`,()=>render(i))))
-  body.append(tabs,list); render(0)
+  const panel = el('div','wf-catalog-panel')
+  panel.append(tabs,list); body.append(panel); render(0)
 }
 
 export function help() {
