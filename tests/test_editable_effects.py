@@ -48,6 +48,7 @@ class EditableEffects(unittest.TestCase):
         self.assertEqual(self.g['players'][1]['fee'], 3)
         choice = next(m for m in view_game(self.g, self.pack, 1)['logMeta'] if m['kind'] == 'decide')
         self.assertEqual(choice['refs'], [dict(zid=150), dict(side=0)])
+        self.assertEqual(choice['action'], next(m['action'] for m in self.g['logMeta'] if m['kind'] == 'play'))
         for pos in (36, 38):
             self.act('deploy', uid=5, pos=pos)
         self.assertEqual(self.g['players'][0]['fee'], 8)
@@ -63,7 +64,8 @@ class EditableEffects(unittest.TestCase):
         self.act('discard', zid=20)
         self.assertEqual(self.p['hand'], [20])
         event = view_game(self.g, self.pack, 1)['logMeta'][-1]
-        self.assertEqual(event, dict(kind='effect', side=0, refs=[dict(side=0)]))
+        self.assertEqual(event['kind'], 'effect')
+        self.assertEqual(event['refs'], [dict(side=0)])
 
     def test_remove_graph_keeps_text_but_not_effect(self):
         self.cards[9]['hooks'] = []

@@ -1,10 +1,11 @@
 import './events.css'
 import { emblem } from './art'
 import { button, el, image } from './shell'
+import { reportPages, participants, refKey, subject, type Order, type Step } from './report'
 import type { CardDef, Pack, ReportRef, Side, View } from './types'
 
 type Play = NonNullable<View['plays']>[number]
-export interface ReportObject { name: string; art: string; panel: () => HTMLElement }
+export interface ReportObject { name: string; short: string; art: string; panel: () => HTMLElement }
 type Lookup = (ref: Exclude<ReportRef, { zid: number }>) => ReportObject | undefined
 
 const labels: Record<string, string> = {
@@ -38,14 +39,18 @@ export class BattleEvents {
   private view: View
   private cards = new Map<number, CardDef>()
   private report = el('section', 'ev-report')
-  private logTab = button('战报', () => this.select(false), 'ev-tab')
-  private pileTab = button('', () => this.select(true), 'ev-tab')
-  private toggle = button('', () => { this.collapsed = !this.collapsed; this.render() }, 'ev-fold')
+  private logTab = button('战报', () => this.select(false), 'bf-tab ev-tab')
+  private pileTab = button('', () => this.select(true), 'bf-tab ev-tab')
+  private toggle = button('', () => { this.collapsed = !this.collapsed; this.render() }, 'bf-page ev-fold')
   private list = el('div', 'ev-list')
   private pager = el('footer', 'ev-pager')
-  private newer = button('‹', () => { this.page--; this.render() }, 'ev-page')
-  private older = button('›', () => { this.page++; this.render() }, 'ev-page')
-  private latest = button('', () => { this.page = 0; this.render() }, 'ev-latest')
+  private turn = el('select', 'ev-turn')
+  private newer = button('›', () => this.go(1), 'bf-page ev-page')
+  private older = button('‹', () => this.go(-1), 'bf-page ev-page')
+  private latest = button('最新', () => { this.cursor = null; this.render() }, 'ev-latest')
+  private count = el('small')
+  private pages: Order[][] = []
+  private cursor: { turn: number; page: number } | null = null
   private sheet?: HTMLDialogElement
   private resize = new ResizeObserver(() => this.render())
   private collapsed = false
@@ -58,16 +63,22 @@ export class BattleEvents {
   private nextTurn = false
   private playing = false
 
-  constructor(host: HTMLElement, private pack: Pack, initial: View, private lookup: Lookup, started = initial.turn === 1) {
+  constructor(host: HTMLElement, private pack: Pack, initial: View, private lookup: Lookup,
+              private preview: (target: HTMLElement, ref: ReportRef) => void, started = initial.turn === 1) {
     this.view = initial
     for (const card of pack.cards) this.cards.set(card.zid, card)
-    const head = el('header', 'ev-head')
+    const head = el('header', 'bf-tabs ev-head')
     this.report.setAttribute('aria-label', '对局记录')
     head.append(this.logTab, this.pileTab, this.toggle)
     this.newer.setAttribute('aria-label', '较新一页')
     this.older.setAttribute('aria-label', '较早一页')
+    this.turn.setAttribute('aria-label', '跳转到回合开始')
+    this.turn.onchange = () => {
+      this.cursor = { turn: Number(this.turn.value), page: 0 }
+      this.render()
+    }
     this.latest.title = '回到最新一页'
-    this.pager.append(this.newer, this.latest, this.older)
+    this.pager.append(this.turn, this.older, this.count, this.newer, this.latest)
     this.report.append(head, this.list, this.pager)
     host.append(this.report)
     this.resize.observe(this.report)
@@ -112,6 +123,18 @@ export class BattleEvents {
     this.discard = discard
     this.collapsed = false
     this.page = 0
+    this.cursor = null
+    this.render()
+  }
+
+  private go(delta: number) {
+    this.page += delta
+    if (!this.discard) {
+      const turn = this.pages[this.page][0].turn
+      this.cursor = this.page === this.pages.length - 1 ? null : {
+        turn, page: this.page - this.pages.findIndex(p => p[0].turn === turn),
+      }
+    }
     this.render()
   }
 
@@ -126,27 +149,52 @@ export class BattleEvents {
     this.list.hidden = this.pager.hidden = this.collapsed
     if (this.collapsed) return
 
-    const count = (this.discard ? this.view.discard : this.view.logs).length
-    // Reserve room for controls first; hidden portrait sheets remeasure on open.
-    const minRow = this.report.clientHeight < 225 ? 45 : 58
-    const capacity = Math.max(1, Math.floor(this.list.clientHeight / minRow))
+    const capacity = Math.max(1, Math.floor(this.list.clientHeight / (this.report.clientHeight < 225 ? 43 : 54)))
     this.list.style.setProperty('--capacity', String(capacity))
-    const pages = Math.max(1, Math.ceil(count / capacity))
-    this.page = Math.max(0, Math.min(this.page, pages - 1))
-    this.newer.disabled = this.page === 0
-    this.older.disabled = this.page === pages - 1
-    this.latest.textContent = `${this.page + 1} / ${pages}`
-    this.latest.setAttribute('aria-label', `第 ${this.page + 1} 页，共 ${pages} 页，回到最新`)
     this.list.replaceChildren()
-    if (!count) {
-      this.list.append(el('div', 'ev-empty', this.discard ? '暂无弃牌' : '等待战报'))
-      return
+    this.turn.hidden = this.latest.hidden = this.discard
+    let total: number
+    if (this.discard) {
+      const pile = this.view.discard
+      total = Math.max(1, Math.ceil(pile.length / capacity))
+      this.page = Math.min(this.page, total - 1)
+      const end = pile.length - this.page * capacity
+      for (const zid of pile.slice(Math.max(0, end - capacity), end).reverse()) this.list.append(this.discardRow(zid))
+    } else {
+      this.pages = reportPages(this.view, capacity)
+      const turns = new Map<number, { first: number; last: number }>()
+      this.pages.forEach(([order], i) => {
+        const range = turns.get(order.turn)
+        if (range) range.last = i
+        else turns.set(order.turn, { first: i, last: i })
+      })
+      total = Math.max(1, this.pages.length)
+      const range = this.cursor && turns.get(this.cursor.turn)
+      if (!range) this.cursor = null
+      this.page = range && this.cursor ? Math.min(range.first + this.cursor.page, range.last) : total - 1
+      this.turn.replaceChildren(...[...turns.keys()].map(t => new Option(`第 ${t} 回合`, String(t))))
+      const page = this.pages[this.page] ?? []
+      const turn = page[0]?.turn
+      if (turn && this.page !== turns.get(turn)?.first) {
+        // A select doesn't fire change for the already selected option.
+        const current = new Option(`第 ${turn} 回合`, '')
+        current.hidden = true
+        this.turn.add(current)
+        this.turn.value = ''
+      } else this.turn.value = String(turn)
+      this.latest.disabled = !this.cursor
+      for (const order of page) {
+        const current = this.page === total - 1 && order === page.at(-1)
+        const row = this.logRow(order, current)
+        row.classList.toggle('ev-current', current)
+        this.list.append(row)
+      }
     }
-    const start = count - 1 - this.page * capacity
-    for (let i = start; i > start - capacity && i >= 0; i--) {
-      const row = this.discard ? this.discardRow(this.view.discard[i]) : this.logRow(i)
-      if (i === count - 1) row.classList.add('ev-current')
-      this.list.append(row)
+    this.older.disabled = this.page === 0
+    this.newer.disabled = this.page === total - 1
+    this.count.textContent = `${this.page + 1} / ${total}`
+    if (!this.list.childElementCount) {
+      this.list.append(el('div', 'ev-empty', this.discard ? '暂无弃牌' : '等待战报'))
     }
   }
 
@@ -154,67 +202,118 @@ export class BattleEvents {
     if (!('zid' in ref)) return this.lookup(ref)
     const card = this.cards.get(ref.zid)
     if (!card) return
-    return { name: card.name, art: artwork(card), panel: () => cardFace(card, this.pack) }
+    return { name: card.name, short: card.name, art: artwork(card), panel: () => cardFace(card, this.pack) }
   }
 
-  private logRow(index: number) {
-    const { logs, logMeta } = this.view
-    const line = logs[index]
-    const event = logMeta?.[index + logMeta.length - logs.length]
-    const turn = /^\[(\d+)\] /.exec(line)
-    const message = turn ? line.slice(turn[0].length) : line
-    const label = (event && labels[event.kind]) ?? '战报'
-    const faction = event?.side == null ? '' : event.side === this.view.you ? '我方' : '敌方'
-    const title = [turn && `第 ${turn[1]} 回合`, faction, label].filter(Boolean).join(' · ')
-    const objects = event?.refs.map(ref => this.object(ref)).filter(obj => obj !== undefined) ?? []
+  private logRow(order: Order, current: boolean) {
+    const event = subject(order)
+    const { steps } = order
+    const label = labels[event.kind] ?? '战报'
+    const faction = event.side == null ? '' : event.side === this.view.you ? '我方' : '敌方'
+    const title = [`第 ${order.turn} 回合`, faction, label].filter(Boolean).join(' · ')
+    const refs: ReportRef[] = []
+    const objects: ReportObject[] = []
+    for (const ref of participants(order)) {
+      const obj = this.object(ref)
+      if (obj) { refs.push(ref); objects.push(obj) }
+    }
     const row = el('div', 'ev-row')
-    row.dataset.kind = event?.kind ?? 'legacy'
-    if (faction) row.dataset.side = event?.side === this.view.you ? 'mine' : 'foe'
-    const open = (i: number) => this.detail(title, message, objects, i)
+    row.dataset.kind = event.kind
+    if (faction) row.dataset.side = event.side === this.view.you ? 'mine' : 'foe'
+    const open = (i: number) => this.detail(title, steps, objects, i, refs)
     const action = button('', () => open(0), 'ev-action')
-    action.title = `${title} · ${message}`
+    action.title = steps.map(s => s.message).join('\n')
     action.setAttribute('aria-haspopup', 'dialog')
     const heading = el('span', 'ev-heading')
-    heading.append(el('span', 'ev-stamp', turn ? `R${turn[1].padStart(2, '0')}` : '序幕'),
-      el('b', '', label), el('span', 'ev-faction', faction))
-    action.append(heading, el('span', 'ev-line', message))
+    const main = event.refs[0] && this.object(event.refs[0])
+    heading.append(el('b', '', label), el('strong', '', main?.short ?? ''))
+    if (event.cost != null) heading.append(el('span', 'ev-cost', `${event.cost} 费`))
+    if (steps.length > 1) heading.append(el('small', 'ev-steps', `${steps.length} 步 ›`))
+    const route = event.route?.join(' → ')
+    const target = event.refs[1]
+    const aim = target && 'uid' in target ? this.lookup(target)?.short : ''
+    const result = this.outcome(order, current)
+    const line = [route || (event.kind === 'turnStart' && result ? '' : event.message), aim, result].filter(Boolean).join(' · ')
+    action.append(heading, el('span', 'ev-line', line))
     row.append(action)
     // Independent buttons instead of nested interactive elements. The sheet
     // always lists every participant, including those not shown in narrow rows.
     const portraits = el('div', 'ev-portraits')
-    const second = event?.refs[1]
-    const pair = second && ('zid' in second || 'uid' in second || event?.kind === 'start')
+    const second = refs[1]
+    const pair = second && ('zid' in second || 'uid' in second || event.kind === 'start')
     objects.slice(0, pair ? 2 : 1).forEach((obj, i) => {
       const target = button('', () => open(i), 'ev-target')
       target.setAttribute('aria-label', `查看${obj.name}详情`)
       target.setAttribute('aria-haspopup', 'dialog')
       target.title = obj.name
       target.append(image(obj.art, 'ev-mini'))
+      this.preview(target, refs[i])
       portraits.append(target)
     })
     if (portraits.childElementCount) row.prepend(portraits)
     return row
   }
 
+  private outcome(order: Order, current: boolean) {
+    const { steps } = order
+    const event = subject(order)
+    if (current && this.view.phase === 'reaction') return '等待反制'
+    if (current && this.view.decision) return '等待选择'
+    const counter = steps.find(s => s.kind === 'counter')?.refs[0]
+    if (counter && steps.some(s => s.kind === 'negate')) return `被「${this.object(counter)?.name ?? '反制牌'}」反制`
+    if (event.kind === 'turnStart') {
+      const income = steps.find(s => s.kind === 'income')?.route?.[0]
+      const draws = steps.filter(s => s.kind === 'draw' && s.route?.[1] === '手牌').length
+      const more = steps.some(s => !['turnStart', 'income', 'draw'].includes(s.kind))
+      return [income, draws && `牌堆 → 手牌 ×${draws}`, more && '触发效果'].filter(Boolean).join(' · ')
+    }
+    const results = steps.filter(s => s !== event && s.kind !== 'resolve' && !(s.kind === 'decide' && s === steps[0]))
+    if (!results.length) return steps.some(s => s.kind === 'resolve' && s !== event) ? '已结算' : ''
+    return results.map(s => {
+      if (['kill', 'destroy', 'remove'].includes(s.kind) && s.refs[0]) {
+        return `${this.object(s.refs[0])?.short ?? '单位'}${labels[s.kind]}`
+      }
+      if (s.kind === 'draw' && s.route?.length === 1) return s.route[0]
+      return labels[s.kind]
+    }).filter(Boolean).slice(0, 3).join(' → ')
+  }
+
   private discardRow(zid: number) {
     const card = this.cards.get(zid)
     const obj = this.object({ zid })
-    const row = button('', () => this.detail('弃牌档案', '', obj ? [obj] : []), 'ev-row ev-discard')
+    const row = button('', () => this.detail('弃牌档案', [], obj ? [obj] : []), 'ev-row ev-discard')
     if (obj) row.append(image(obj.art, 'ev-mini'))
+    this.preview(row, { zid })
     row.append(el('span', 'ev-line', card?.name ?? `战术牌 ${zid}`), el('span', 'ev-cost', `${card?.cost ?? 0} 费`))
     return row
   }
 
-  private detail(title: string, message: string, objects: ReportObject[], selected = 0) {
+  private detail(title: string, steps: Step[], objects: ReportObject[], selected = 0, refs: ReportRef[] = []) {
     const sheet = el('dialog', 'bf-dialog ev-sheet')
     sheet.setAttribute('aria-label', title)
-    const head = el('header', 'ev-head')
-    head.append(el('strong', '', title), button('关闭', () => sheet.close(), 'ev-tab'))
+    const head = el('header', 'bf-dialog-head')
+    head.append(el('h2', '', title), button('关闭', () => sheet.close(), 'bf-btn bf-ghost'))
     sheet.append(head)
-    if (message) sheet.append(el('p', 'ev-full', message))
+    const chain = el('ol', 'ev-chain')
+    const panel = el('div', 'ev-detail')
+    const choose = (index: number) => {
+      panel.replaceChildren(objects[index].panel())
+      sheet.querySelectorAll('.ev-object').forEach((tab, i) => tab.setAttribute('aria-pressed', String(i === index)))
+      const picker = sheet.querySelector('select')
+      if (picker) picker.selectedIndex = index
+    }
+    for (const step of steps) {
+      const item = el('li')
+      const first = step.refs[0]
+      const index = first ? refs.findIndex(r => refKey(r) === refKey(first)) : -1
+      if (step.side != null) item.dataset.side = step.side === this.view.you ? 'mine' : 'foe'
+      const entry = index < 0 ? el('span') : button('', () => choose(index), 'ev-step')
+      entry.append(el('b', '', labels[step.kind] ?? '记录'), el('span', '', step.message))
+      item.append(entry)
+      chain.append(item)
+    }
+    if (steps.length) sheet.append(chain)
     if (objects.length) {
-      const panel = el('div', 'ev-detail')
-      const display = (index: number) => panel.replaceChildren(objects[index].panel())
       if (objects.length > 4) {
         // Area effects may involve the whole board. Don't bury the detail
         // below dozens of portraits or decode full-size art for every target.
@@ -222,17 +321,13 @@ export class BattleEvents {
         select.setAttribute('aria-label', '战报对象')
         objects.forEach(obj => select.add(new Option(obj.name)))
         select.selectedIndex = selected
-        select.onchange = () => display(select.selectedIndex)
+        select.onchange = () => choose(select.selectedIndex)
         sheet.append(select)
       } else if (objects.length > 1) {
         const nav = el('nav', 'ev-objects')
         nav.setAttribute('aria-label', '战报对象')
         const tabs = objects.map((obj, i) => {
-          const tab = button('', () => {
-            tabs.forEach(other => other.setAttribute('aria-pressed', String(other === tab)))
-            display(i)
-          }, 'ev-object')
-          tab.setAttribute('aria-pressed', String(i === selected))
+          const tab = button('', () => choose(i), 'bf-btn ev-object')
           tab.append(image(obj.art, 'ev-thumb'), el('span', '', obj.name))
           return tab
         })
@@ -240,7 +335,7 @@ export class BattleEvents {
         sheet.append(nav)
       }
       sheet.append(panel)
-      display(selected)
+      choose(selected)
     }
     sheet.onclose = () => { sheet.remove(); if (this.sheet === sheet) this.sheet = undefined }
     this.sheet = sheet

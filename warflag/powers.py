@@ -8,6 +8,7 @@ from __future__ import annotations
 import random
 
 from . import board, effects, engine as E
+from .report import begin_action
 
 
 def rules(entity, op):
@@ -531,6 +532,10 @@ def decide(cb, side, index):
         raise ValueError('无法选择该项')
     game['choices'].pop(0)
     key, value = q['kind'], q['values'][index]
+    # Each offered card is a separate play or discard, not another step in
+    # the turn-opening supply entry that prompted the choice.
+    if key == 'offer':
+        begin_action(game)
     p = game['players'][side]
     chosen = E._byid(game, value) if key == 'pickUnit' else None
     subject = E._byid(game, q['piece']) if key == 'drop' else chosen

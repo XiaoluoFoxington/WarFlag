@@ -267,7 +267,8 @@ class Battle {
       this.tapInTopHalf = y < window.innerHeight / 2
     }, true)
     root.append(this.frame)
-    this.events = new BattleEvents(report, ctx.pack, initial, ref => this.reportObject(ref), ctx.started)
+    this.events = new BattleEvents(report, ctx.pack, initial, ref => this.reportObject(ref),
+      (target, ref) => this.previewReport(target, ref), ctx.started)
     this.onKey = (event) => {
       if (event.key === 'Escape' && !this.dialogs.size && !this.events.inspecting) { this.sel = null; this.closeDock(); this.render() }
     }
@@ -699,7 +700,7 @@ class Battle {
       const unit = this.unit(ref.uid)
       if (!unit) return
       return {
-        name: `${faction} · ${unit.name}${ref.id == null ? '' : ` #${ref.id}`}`,
+        name: `${faction} · ${unit.name}${ref.id == null ? '' : ` #${ref.id}`}`, short: unit.name,
         art: artOf(unit.icon, branchEmblem(unit), unit.uid),
         panel: () => {
           const piece = this.view.pieces.find(p => p.id === ref.id && p.uid === ref.uid && p.side === ref.side)
@@ -710,7 +711,7 @@ class Battle {
     const player = this.view.players[ref.side], country = this.countryOf(ref.side)
     if (!player) return
     return {
-      name: `${faction} · ${player.name}`, art: artOf(country?.icon, 'flag', country?.cid ?? ref.side),
+      name: `${faction} · ${player.name}`, short: player.name, art: artOf(country?.icon, 'flag', country?.cid ?? ref.side),
       panel: () => this.statusPanel(ref.side, player),
     }
   }
@@ -916,6 +917,27 @@ class Battle {
       }
     }
     this.boardWrap.replaceChildren(board, this.towerLine(this.foeSide), this.towerLine(this.view.you))
+  }
+
+  private previewReport(target: HTMLElement, ref: ReportRef) {
+    // Inspect a historical object without changing the pending board order.
+    const show = () => {
+      if (this.compact.matches) return
+      const card = 'zid' in ref ? this.card(ref.zid) : undefined
+      const unit = 'uid' in ref ? this.unit(ref.uid) : undefined
+      const country = 'side' in ref ? this.countryOf(ref.side) : undefined
+      const item = card ?? unit ?? country
+      if (!item) return
+      const label = card ? `战术牌 · 基础 ${card.cost} 费` : unit ? `${BRANCH[unit.branch]} · ${MODE[unit.mode]}` : '国家特性'
+      this.deck.hidden = true
+      this.info.hidden = false
+      this.info.replaceChildren(node('div', 'bf-sector', label), node('strong', '', item.name))
+      if (unit && 'uid' in ref) this.info.append(rangeMaps(unit, ref.side !== this.view.you))
+      this.info.append(node('p', '', item.description || '点击图标查看详细属性'))
+    }
+    target.onpointerenter = e => { if (e.pointerType === 'mouse') show() }
+    target.onfocus = show
+    target.onpointerleave = target.onblur = () => this.renderInfo()
   }
 
   private preview(el: HTMLElement, choice: Sel) {

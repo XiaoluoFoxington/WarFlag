@@ -3,7 +3,12 @@
 WINDOW = 300
 
 
-def record(game, message, kind='effect', side=None, *objects, opening=False):
+def begin_action(game):
+    """A player command and its responses share an ID, even across a save."""
+    game['reportAction'] = game.get('reportAction', 0) + 1
+
+
+def record(game, message, kind='effect', side=None, *objects, opening=False, route=None, cost=None):
     logs = game.get('logs') if isinstance(game, dict) else None
     if not isinstance(logs, list):
         return
@@ -23,6 +28,13 @@ def record(game, message, kind='effect', side=None, *objects, opening=False):
         refs.append(dict(side=side))
     # Metadata is a suffix: older saves can start recording mid-match.
     meta = game.setdefault('logMeta', [])
-    meta.append(dict(kind=kind, side=side, refs=refs))
+    entry = dict(kind=kind, side=side, refs=refs, action=game.get('reportAction', 0))
+    # Capture actual waypoints and payment here. The final board and current
+    # hand prices cannot reconstruct a sortie, interception or discount.
+    if route:
+        entry['route'] = route
+    if cost is not None:
+        entry['cost'] = cost
+    meta.append(entry)
     del meta[:-WINDOW]
     logs.append(message if opening else f"[{game.get('turn', 1)}] {message}")

@@ -311,7 +311,11 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(v['plays'], [dict(seq=1, turn=1, side=0, zid=0), dict(seq=2, turn=1, side=1, zid=1)])
             self.assertNotIn('全民动员', ''.join(v['logs']))
             self.assertIn('发展 的效果被反制', v['logs'][-1])
-            self.assertEqual(v['logMeta'][-1], dict(kind='negate', side=1, refs=[{'zid': 1}, {'zid': 0}, {'side': 1}]))
+            chain = v['logMeta'][-3:]
+            self.assertEqual([step['kind'] for step in chain], ['play', 'counter', 'negate'])
+            self.assertEqual(len({step['action'] for step in chain}), 1)
+            self.assertNotEqual(chain[0]['action'], v['logMeta'][-4]['action'])
+            self.assertEqual(chain[-1]['refs'], [{'zid': 1}, {'zid': 0}, {'side': 1}])
             self.assertEqual([m['refs'] for m in v['logMeta'] if m['kind'] == 'draw'], [[{'side': 0}]])
 
     def test_report_keeps_both_identical_units_after_removal(self):
@@ -322,6 +326,7 @@ class EngineTest(unittest.TestCase):
         view = view_game(json.loads(json.dumps(g)), self.pack, 1)
         self.assertEqual(len(view['pieces']), 1)
         attack, loss = view['logMeta'][-2:]
+        self.assertEqual(attack['action'], loss['action'])
         units = [dict(uid=0, id=1, side=0), dict(uid=0, id=2, side=1)]
         self.assertEqual(attack['refs'], units + [dict(side=0)])
         self.assertEqual(loss['refs'], units[::-1] + [dict(side=1)])
@@ -358,6 +363,10 @@ class EngineTest(unittest.TestCase):
         self.assertIn('部署 步兵 · A8（1 费，余 49）', g['logs'][-1])
         apply_action(g, self.pack, 0, {'type': 'move', 'id': 1, 'pos': 30})
         self.assertIn('A8 → A7（2 费，余 47）', g['logs'][-1])
+        self.assertNotEqual(g['logMeta'][-1]['action'], g['logMeta'][-2]['action'])
+        self.assertEqual(g['logMeta'][-2]['route'], ['后备', 'A8'])
+        self.assertEqual(g['logMeta'][-1]['route'], ['A8', 'A7'])
+        self.assertEqual(g['logMeta'][-1]['cost'], 2)
 
     def test_play_card_reaction_and_pass(self):
         g = self.reset()

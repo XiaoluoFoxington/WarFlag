@@ -24,6 +24,8 @@ The host may override the default random opener via `{type:'start', opener:'rand
 
 `View.logMeta` is an optional suffix aligned to the **end** of `View.logs` (up to 300, oldest first). Each `{kind,side,refs}` describes one public event, with `side` null for neutral events. References are seats `{side}`, unit definitions/instances `{side,uid,id?}` or publicly revealed cards `{zid}`. Never include drawn or privately granted card IDs. Use `warflag.report.record` to append text and metadata together; pre-upgrade lines remain text-only.
 
+Optional `action` groups consecutive steps within a turn, including reactions and choices across revisions. Each offered card starts a new action. Events without an action ID stand alone. Optional `route` holds public endpoint labels at event time; `cost` is the actual payment, including zero. Preserve chronological order inside each group and never infer missing steps at the 300-entry boundary.
+
 ## Server boundaries
 
 Room discovery is opt-in: `POST /api/rooms` accepts an optional boolean `public` (default false); only the host may send `{type:'visibility',public:boolean}` in the lobby. `GET /api/rooms` returns `{rooms:[{code,host,title}]}` for public lobbies with an online host and an empty guest seat on this service. Directory joins include `fromList:true` and recheck visibility inside the transaction. Direct invitations still use the same room code. `View.public` reports the setting; it survives a restart and rematches.

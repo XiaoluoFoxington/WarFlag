@@ -44,6 +44,9 @@ class Nations(unittest.TestCase):
         self.assertEqual(json.loads(json.dumps(self.g)), self.g)
         self.decide()  # first discard gives enough to play the second
         self.decide()
+        steps = self.view()['logMeta']
+        self.assertNotEqual(next(s['action'] for s in steps if s['kind'] == 'discard'),
+                            next(s['action'] for s in steps if s['kind'] == 'play'))
         self.assertEqual(self.a['aid'], 1)
         self.assertEqual(self.b['fee'], 0)
         self.act('deploy', uid=0, pos=35)
