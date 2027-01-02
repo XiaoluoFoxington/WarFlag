@@ -3,7 +3,13 @@
 import base64
 import unittest
 
-from warflag.rules import MAX_IMAGE_BYTES, demo_pack, validate_entity_file, validate_pack
+import json
+from pathlib import Path
+from warflag.rules import MAX_IMAGE_BYTES, validate_entity_file, validate_pack
+
+
+def fixture_pack():
+    return json.loads(Path(__file__).with_name('mechanics.json').read_text('utf8'))
 
 
 def document(content):
@@ -24,7 +30,7 @@ class SvgTests(unittest.TestCase):
             <path d="M2 1L32 27h-40z"/><circle r="9"/><text font-weight="600">一</text>
           </g>''')
         data = uri(svg.encode())
-        pack = demo_pack()
+        pack = fixture_pack()
         for kind, key in (('unit', 'icon'), ('card', 'art'), ('country', 'icon'), ('country', 'back')):
             item = pack[{'unit': 'units', 'card': 'cards', 'country': 'countries'}[kind]][0]
             item[key] = data
@@ -33,7 +39,7 @@ class SvgTests(unittest.TestCase):
         validate_pack(pack)
 
     def check_rejected(self, raw):
-        item = demo_pack()['units'][0]
+        item = fixture_pack()['units'][0]
         item['icon'] = uri(raw)
         with self.assertRaisesRegex(ValueError, 'icon'):
             validate_entity_file({'version': 1, 'kind': 'unit', 'data': item})

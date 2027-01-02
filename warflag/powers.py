@@ -74,6 +74,8 @@ def status(pack, p):
             labels.append(f'{label} {p[key]}')
     if 'lastLine' in p:
         labels.append(f"固守战线 {chr(65 + p['lastLine'])}")
+    if p.get('upgradeLimit') and p['upgrades']:
+        labels.append(f"强化限前 {p['upgradeLimit']} 次部署（剩 {max(0, p['upgradeLimit'] - p['deployed'])}）")
     for key, label in [('land', '陆军'), ('sea', '海军'), ('air', '空军')]:
         if key in p['quota']:
             labels.append(f"{label}可部署 {p['quota'][key]}/{p['limits'][key]}")
@@ -88,6 +90,11 @@ def status(pack, p):
     return labels
 
 
+def _upgraded(p, original):
+    limit = p.get('upgradeLimit', 0)
+    return original in p.get('upgrades', []) and (not limit or p['deployed'] < limit)
+
+
 def eligible(p, unit):
     if p.get('quota', {}).get(unit['branch']) == 0 or rule(unit, 'cardOnly'):
         return False
@@ -95,8 +102,8 @@ def eligible(p, unit):
         return False
     original = base(unit)
     if original != unit['uid']:
-        return original in p['upgrades'] or p['reserves'] > 0
-    return original not in p.get('upgrades', [])
+        return _upgraded(p, original) or p['reserves'] > 0
+    return not _upgraded(p, original)
 
 
 def deploy_price(p, unit):
@@ -115,6 +122,9 @@ def deployed(cb, p, unit, piece, charge, cost):
     if 'choices' not in cb.game:
         return
     if charge != 'special':
+        original = base(unit)
+        if original != unit['uid'] and not _upgraded(p, original):
+            p['reserves'] -= 1
         p['deployed'] += 1
         if unit['branch'] in p['quota']:
             p['quota'][unit['branch']] -= 1
@@ -122,8 +132,6 @@ def deployed(cb, p, unit, piece, charge, cost):
             p['credits'][charge] -= 1
         if rule(unit, 'locked'):
             p['permissions'][str(unit['uid'])] -= 1
-        if base(unit) != unit['uid'] and base(unit) not in p['upgrades']:
-            p['reserves'] -= 1
     p['spent'] += cost
 
 
@@ -515,7 +523,8 @@ def execute(cb, ctx, block):
         elif op == 'upgrade':
             units = [u for u in pack['units'] if base(u) != u['uid']
                      and base(u) not in p['upgrades'] and u.get('country') in (None, p['cid'])]
-            ask(game, side, op, '选择永久强化', [(u['name'], base(u)) for u in units],
+            title = f"选择强化单位（每回合前 {p['upgradeLimit']} 次部署生效）" if p.get('upgradeLimit') else '选择永久强化'
+            ask(game, side, op, title, [(u['name'], base(u)) for u in units],
                 upgrades=[u['uid'] for u in units])
         elif op == 'win':
             game.update(phase='finished', winner=side, choices=[], pending=None, pendingPlay=None)

@@ -6,7 +6,7 @@
     "priceBasis":{"round":"轮数","deployed":"部署数","lost":"失守数","cards":"手牌数"},
     "math":{"add":"加","sub":"减","mul":"乘","mod":"取余","min":"较小值","max":"较大值"},
     "writeMode":{"set":"设置为","add":"增加"},
-    "change":{"income":"每回合收入","discount":"部署减费","moveTax":"移动加费","surcharge":"本回合部署加费","aid":"本回合各单位首次移动返费","reserves":"强化部署次数","bonusMove":"本回合额外移动次数","freeMoves":"免费移动次数","rest":"本回合禁止移动","nextRest":"下个所属回合禁止移动","freeze":"本轮海线转陆线","permafrost":"永久海线转陆线","grace":"坚守剩余回合"},
+    "change":{"income":"每回合收入","discount":"部署减费","moveTax":"移动加费","surcharge":"本回合部署加费","aid":"本回合各单位首次移动返费","reserves":"强化部署次数","upgradeLimit":"永久强化仅限每回合前几次部署（0 不限）","bonusMove":"本回合额外移动次数","freeMoves":"免费移动次数","rest":"本回合禁止移动","nextRest":"下个所属回合禁止移动","freeze":"本轮海线转陆线","permafrost":"永久海线转陆线","grace":"坚守剩余回合"},
     "timing":{"start":"下次回合开始","end":"下次回合结束","currentEnd":"本回合结束","everyStart":"从下次起每回合开始","everyEnd":"从本回合起每回合结束"},
     "placement":{"choose":"选择底格","auto":"自动选位","front":"选择战线前格","optional":"可选底格"},
     "filter":{"air":"空军","tower":"防空塔","immobile":"不可移动单位","nonstandard":"非常规单位"},

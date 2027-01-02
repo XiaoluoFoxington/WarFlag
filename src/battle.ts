@@ -1,5 +1,5 @@
 import './battle.css'
-import { BattleEvents, type ReportObject } from './events'
+import { BattleEvents, factionName, type ReportObject } from './events'
 import { emblem } from './art'
 import { matrixRows } from './matrix'
 import spec from '../warflag/block-spec.json'
@@ -231,10 +231,11 @@ class Battle {
 
     const head = node('header', 'bf-head')
     this.headMeta = node('div', 'bf-head-meta')
-    const exit = btn('退出', () => this.confirmExit(), 'bf-btn bf-ghost')
+    const exit = btn('退出', () => initial.spectator ? ctx.exit() : this.confirmExit(), 'bf-btn bf-ghost')
     const report = node('aside', 'bf-report')
     const reportButton = btn('战报', () => this.frame.classList.toggle('bf-report-open'), 'bf-btn bf-mobile')
     const room = btn('席位', () => this.showRecovery(), 'bf-btn bf-ghost')
+    room.hidden = !!initial.spectator
     head.append(exit, this.headMeta, room, reportButton)
     const intel = node('aside', 'bf-intel')
     this.info = node('section', 'bf-panel-info')
@@ -283,11 +284,12 @@ class Battle {
         this.rows = rows
         this.page = 0
         this.renderTools()
-      } else if (this.view.decision) this.renderDecision()
+      } else if (this.view.decision && !this.view.spectator) this.renderDecision()
     })
     this.ro.observe(this.reserves)
     this.ro.observe(this.frame)
     this.render()
+    this.promptCounter()
   }
 
   private static blankIndex(): Index {
@@ -371,7 +373,8 @@ class Battle {
   update(view: View) {
     // A decision can start or chain into another without changing turn or phase.
     const newDecision = view.decision?.side !== this.view.decision?.side || (view.decision && view.rev !== this.view.rev)
-    if (view.turn !== this.view.turn || view.phase !== this.view.phase || newDecision) {
+    const newReaction = view.pending?.side !== this.view.pending?.side || view.pending?.depth !== this.view.pending?.depth
+    if (view.turn !== this.view.turn || view.phase !== this.view.phase || newDecision || newReaction) {
       this.sel = null
       this.closeDock()
       this.decision.replaceChildren()
@@ -387,6 +390,7 @@ class Battle {
     if (sel?.kind === 'unit' && !clampPiece(view.pieces, sel.id)) this.sel = null
     if (sel?.kind === 'hand' && !view.hand.includes(sel.zid)) this.sel = null
     this.render()
+    if (newReaction) this.promptCounter()
     this.animateMoves(previous)
     if (!this.floating.hidden) this.floatDetails()
   }
@@ -542,6 +546,28 @@ class Battle {
     })
   }
 
+  private promptCounter() {
+    const { pending, pieces } = this.view
+    const pass = this.idx.passLegal
+    if (!pass || !pending) return
+    const original = this.card(pending.original ?? pending.zid)
+    const target = pending.target === undefined ? undefined : clampPiece(pieces, pending.target)
+    const depth = pending.depth ?? 0
+    const dialog = this.openDialog(depth ? '是否反制对方的反制牌？' : '是否反制？', body => {
+      body.append(node('h3', '', `对方打出「${this.card(pending.zid)?.name}」`))
+      if (depth) body.append(node('p', 'bf-meta', `已反制 ${depth} 次 · 原战术「${original?.name}」`))
+      if (original?.description) body.append(node('p', 'bf-desc', original.description))
+      if (target) body.append(node('p', 'bf-meta', `目标：${this.pieceUnit(target)?.name} #${target.id}`))
+      body.append(node('p', 'bf-effect', `若放弃反制，「${original?.name}」${depth % 2 ? '将被抵消' : '将进入结算'}。`))
+      for (const legal of this.idx.counters.values()) {
+        body.append(btn(`打出「${this.card(legal.zid)?.name}」（${this.costLabel(legal.cost)}）`,
+          () => this.sendLegal(legal), 'bf-btn bf-primary'))
+      }
+      body.append(btn('放弃反制', () => this.sendLegal(pass), 'bf-btn bf-ghost'))
+    })
+    dialog.classList.add('bf-reaction')
+  }
+
   private confirmResign() {
     this.openDialog('确认投降？', (body) => {
       body.append(node('p', 'bf-hint', '投降将立即结束本局，由对方获胜，且不可撤销。'))
@@ -585,7 +611,7 @@ class Battle {
     this.headMeta.replaceChildren()
     const { decision, active, you, phase } = this.view
     const acting = (decision?.side ?? active) === you
-    const whose = decision ? (acting ? '请你选择' : '对方选择中')
+    const whose = this.view.spectator ? '观战中' : decision ? (acting ? '请你选择' : '对方选择中')
       : phase === 'command' ? (acting ? '你的回合' : '对方回合') : PHASE[phase]
     this.headMeta.append(
       node('span', 'bf-chip bf-chip-turn', `第 ${this.view.turn} 回合`),
@@ -594,7 +620,7 @@ class Battle {
     const count = this.foe?.handCount ?? 0
     const fan = node('div', 'bf-fan')
     for (let i = 0; i < Math.min(count, 6); i++) fan.append(this.opponentBack())
-    this.foeHand.replaceChildren(node('div', 'bf-sector', `敌方手牌  /  ${count}`), fan)
+    this.foeHand.replaceChildren(node('div', 'bf-sector', `${factionName(this.view, this.foeSide)}手牌  /  ${count}`), fan)
     this.deck.replaceChildren(img(emblem('back', 0), 'bf-back'), node('strong', '', `牌堆  /  ${this.view.deckCount}`))
     this.headMeta.title = this.ctx.pack.name
   }
@@ -617,7 +643,7 @@ class Battle {
     seat.classList.toggle('bf-seat-foe', !isMe)
 
     const status = player?.status?.length ?? 0
-    seat.title = `查看${isMe ? '己方' : '对方'}状态`
+    seat.title = `查看${factionName(this.view, side)}状态`
     seat.setAttribute('aria-haspopup', 'dialog')
     const head = node('span', 'bf-seat-head')
 
@@ -668,7 +694,7 @@ class Battle {
   private showStatus(side: Side) {
     const player = this.view.players[side]
     if (!player) return
-    this.openDialog(`${side === this.view.you ? '己方' : '对方'}状态 · ${player.name}`,
+    this.openDialog(`${factionName(this.view, side)}状态 · ${player.name}`,
       body => body.append(this.statusPanel(side, player)))
   }
 
@@ -695,7 +721,7 @@ class Battle {
   }
 
   private reportObject(ref: Exclude<ReportRef, { zid: number }>): ReportObject | undefined {
-    const faction = ref.side === this.view.you ? '我方' : '敌方'
+    const faction = factionName(this.view, ref.side)
     if ('uid' in ref) {
       const unit = this.unit(ref.uid)
       if (!unit) return
@@ -833,6 +859,11 @@ class Battle {
     return chip
   }
 
+  private dropAt(pos: number) {
+    const index = this.view.decision?.dropCells?.indexOf(pos) ?? -1
+    return this.idx.decisions.get(index)
+  }
+
   private renderBoard() {
     const board = node('div', 'bf-board')
     board.setAttribute('role', 'grid')
@@ -903,8 +934,13 @@ class Battle {
         if (selectedUnit && selectedUnit.pos === pos) cell.classList.add('bf-cell-focus')
 
         const labelParts = [this.posLabel(pos)]
+        if (this.dropAt(pos)) {
+          cell.classList.add('bf-can-cast')
+          cell.append(node('span', 'bf-cost bf-cost-deploy', '空降'))
+          labelParts.push('可空降')
+        }
         if (zone < 0) labelParts.push('前线')
-        else labelParts.push(zone === this.view.you ? '己方' : '敌方', terrain === 'sea' ? '海域' : '陆地')
+        else labelParts.push(factionName(this.view, zone as Side), terrain === 'sea' ? '海域' : '陆地')
         if (captured) labelParts.push('已攻陷')
         for (const piece of pieces) labelParts.push(this.pieceUnit(piece)?.name ?? '单位')
         cell.setAttribute('aria-label', labelParts.join(' '))
@@ -958,7 +994,7 @@ class Battle {
     const first = !this.decision.childElementCount
     const focus = this.decision.contains(document.activeElement) ? document.activeElement?.getAttribute('data-key') : null
     const head = node('header', 'bf-choice-head')
-    const heading = node('h2', '', title)
+    const heading = node('h2', '', decision.dropCells ? '点击地图高亮格空降' : title)
     heading.id = 'bf-decision-title'
     heading.tabIndex = -1
     heading.dataset.key = 'heading'
@@ -1006,6 +1042,17 @@ class Battle {
   }
 
   private renderTools() {
+    if (this.view.spectator) {
+      this.decision.hidden = this.deployTray.hidden = true
+      this.tabs.replaceChildren(node('span', 'bf-tab', `房主手牌 ${this.me?.handCount ?? 0}`),
+        node('span', 'bf-tab', `客方手牌 ${this.foe?.handCount ?? 0}`))
+      const { decision, pending, active, phase } = this.view
+      const status = phase === 'finished' ? '等待房主开启下一局'
+        : decision ? `${factionName(this.view, decision.side)}选择中`
+        : pending ? `等待反制 · ${this.card(pending.zid)?.name}` : `${factionName(this.view, active)}回合`
+      this.handTray.replaceChildren(node('span', 'bf-empty', status))
+      return
+    }
     this.decision.hidden = !this.view.decision
     this.tabs.hidden = !!this.view.decision
     if (this.view.decision) {
@@ -1159,7 +1206,7 @@ class Battle {
 
   private legendPanel(): HTMLElement {
     const wrap = node('div', 'bf-legend')
-    wrap.append(node('p', 'bf-hint', '未选中目标。点击棋盘上的单位或手牌查看详情；点击高亮格执行移动 / 部署 / 攻击。'))
+    wrap.append(node('p', 'bf-hint', this.view.spectator ? '房主在下方，客方在上方。点击棋子、玩家或战报查看详情。' : '未选中目标。点击棋盘上的单位或手牌查看详情；点击高亮格执行移动 / 部署 / 攻击。'))
     const grid = node('div', 'bf-legend-grid')
     const items: Array<[string, string]> = [
       ['bf-land', '陆地战线'], ['bf-sea', '海域战线'], ['bf-front', '前线（禁部署）'],
@@ -1180,7 +1227,7 @@ class Battle {
     banner.append(img(artOf(unit.icon, branchEmblem(unit), unit.uid), 'bf-info-img'))
     const title = node('div', 'bf-info-title')
     const flip = (piece?.side ?? report?.side ?? this.view.you) !== this.view.you
-    const position = piece ? `${flip ? '敌方' : '己方'} · ${report ? '当前 ' : ''}${this.posLabel(piece.pos)}`
+    const position = piece ? `${factionName(this.view, piece.side)} · ${report ? '当前 ' : ''}${this.posLabel(piece.pos)}`
       : !report ? '待部署' : report.id == null ? '单位档案' : '已离场'
     title.append(node('h3', '', unit.name), node('span', 'bf-meta', `${position} · ${BRANCH[unit.branch]} · ${MODE[unit.mode]}`))
     banner.append(title)
@@ -1221,7 +1268,7 @@ class Battle {
       : rules.blast ? `选择任意格为中心，毁灭半径 ${rules.blast} 格的方形范围内的敌我单位。`
       : unit.mode === 'bomber' ? '飞往敌军所在格进行移动攻击，往返只付一次费用。'
       : `◎ 自身 · 数字为移动费用（0 免费）${ship ? '' : ' · ✕ 攻击格'}${maps.querySelector('.bf-mx-ram') ? ' · 撞 移动攻击' : ''}`
-    wrap.append(node('p', 'bf-hint', `${flip ? '↓ 敌方朝向' : '↑ 己方朝向'}　${legend}`))
+    wrap.append(node('p', 'bf-hint', `${flip ? '↓' : '↑'} ${factionName(this.view, flip ? this.foeSide : this.view.you)}朝向　${legend}`))
     if (!piece && !report) {
       const hint = tower ? '点己方陆地战线与前线交界处的「+」部署。'
         : unit.branch === 'air' ? '点击己方机场的高亮格部署。'
@@ -1252,7 +1299,7 @@ class Battle {
     if (unit.description) wrap.append(node('p', 'bf-desc', unit.description))
 
     // 行动提示
-    if (!report && piece && piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command' && !this.view.decision) {
+    if (!this.view.spectator && !report && piece && piece.side === this.view.you && this.view.active === this.view.you && this.view.phase === 'command' && !this.view.decision) {
       const moves = this.idx.moves.get(piece.id)
       const attacks = this.idx.attacks.get(piece.id)
       const hint = node('div', 'bf-actions')
@@ -1314,6 +1361,10 @@ class Battle {
     if (phase === 'finished') hint = you === 0 ? '本局结束' : '等待房主开启下一局'
     const buttons = node('div', 'bf-action-buttons')
     buttons.append(btn(selected ? '属性' : '图例', () => this.showInfo(), `bf-btn bf-ghost${selected ? ' bf-inspect' : ''}`))
+    if (this.view.spectator) {
+      this.actionBar.replaceChildren(node('span', 'bf-action-hint', `观战 · ${this.view.code} · 房主在下方`), buttons)
+      return
+    }
     if (phase !== 'finished') buttons.append(btn('投降', () => this.confirmResign(), 'bf-btn bf-ghost bf-resign'))
     else if (you === 0 && this.resultDismissed) buttons.append(this.rematchButton())
     if (skill) {
@@ -1323,7 +1374,7 @@ class Battle {
     }
     if (discard) buttons.append(btn('主动弃置', () => this.sendLegal(discard), 'bf-btn bf-discard'))
     if (play) {
-      const price = this.view.prices?.[play.zid] ?? play.cost
+      const price = play.type === 'counter' ? play.cost : this.view.prices?.[play.zid] ?? play.cost
       buttons.append(btn(`${play.type === 'counter' ? '反制' : '打出'}（${this.costLabel(price)}）`, () => this.sendLegal(play), 'bf-btn bf-primary'))
     }
     const pass = this.idx.passLegal
@@ -1345,6 +1396,7 @@ class Battle {
     // 区分胜负原因：对方投降 / 我方四条战线被攻陷 / 攻陷对方四条战线
     let reason: string
     if (draw) reason = '双方未能决出胜负。'
+    else if (this.view.spectator) reason = `${this.view.players[this.view.winner!]?.name} 获胜。`
     else if (won) {
       reason = foeLost >= 4 ? '你攻陷了对方四条战线，战局已定。' : '对方已投降，你赢得了本局。'
     } else {
@@ -1353,20 +1405,20 @@ class Battle {
     const card = node('div', `bf-result${won ? ' bf-result-win' : draw ? '' : ' bf-result-loss'}`)
     const crest = node('div', 'bf-result-crest')
     crest.append(img(emblem('flag', won ? 0 : 1), 'bf-result-flag'))
-    const title = node('h2', 'bf-result-title', draw ? '对局结束' : won ? '胜利' : '战败')
+    const title = node('h2', 'bf-result-title', draw || this.view.spectator ? '对局结束' : won ? '胜利' : '战败')
     const sub = node('p', 'bf-result-sub', reason)
     const stats = node('div', 'bf-result-stats')
     stats.append(
       this.stat('回合', String(this.view.turn)),
-      this.stat('我方陷落', `${myLost} / 4`),
-      this.stat('敌方陷落', `${foeLost} / 4`),
+      this.stat(`${factionName(this.view, you)}陷落`, `${myLost} / 4`),
+      this.stat(`${factionName(this.view, this.foeSide)}陷落`, `${foeLost} / 4`),
     )
     const actions = node('div', 'bf-result-actions')
     actions.append(
       btn('查看战场', () => { this.resultDismissed = true; this.overlay.hidden = true; this.renderActions() }, 'bf-btn bf-ghost'),
       btn('返回主菜单', () => this.ctx.exit(), 'bf-btn bf-ghost'),
     )
-    if (you === 0) actions.append(this.rematchButton())
+    if (you === 0 && !this.view.spectator) actions.append(this.rematchButton())
     else actions.append(node('span', 'bf-hint', '等待房主开启下一局'))
     card.append(crest, title, sub, stats, actions)
     this.overlay.append(card)
@@ -1376,6 +1428,8 @@ class Battle {
 
   private cellClick(pos: number) {
     if (this.busy) return
+    const drop = this.dropAt(pos)
+    if (drop) { this.sendLegal(drop); return }
     const sel = this.sel
     const pieces = this.piecesAt(pos)
 

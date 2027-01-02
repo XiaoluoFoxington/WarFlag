@@ -65,7 +65,8 @@ export class Channel {
     if (this.abort.signal.aborted) return
     let view: View
     try {
-      view = await api<View>(`${this.path}/state?after=${this.rev}`, undefined, this.token, this.abort.signal)
+      const endpoint = this.token ? 'state' : 'watch'
+      view = await api<View>(`${this.path}/${endpoint}?after=${this.rev}`, undefined, this.token, this.abort.signal)
     } catch (e) {
       if (this.abort.signal.aborted) return
       if (e instanceof ApiError && [401,403,404,410].includes(e.status)) {
@@ -83,6 +84,7 @@ export class Channel {
     }
   }
   async send(action: Command) {
+    if (!this.token) throw new Error('观战模式不能操作对局')
     if (this.sending || this.abort.signal.aborted) throw new Error('正在同步')
     this.sending = true
     try {

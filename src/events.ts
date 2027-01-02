@@ -5,6 +5,10 @@ import { reportPages, participants, refKey, subject, type Order, type Step } fro
 import type { CardDef, Pack, ReportRef, Side, View } from './types'
 
 type Play = NonNullable<View['plays']>[number]
+export function factionName(view: View, side: Side) {
+  if (view.spectator) return side === 0 ? '房主' : '客方'
+  return side === view.you ? '我方' : '敌方'
+}
 export interface ReportObject { name: string; short: string; art: string; panel: () => HTMLElement }
 type Lookup = (ref: Exclude<ReportRef, { zid: number }>) => ReportObject | undefined
 
@@ -209,7 +213,7 @@ export class BattleEvents {
     const event = subject(order)
     const { steps } = order
     const label = labels[event.kind] ?? '战报'
-    const faction = event.side == null ? '' : event.side === this.view.you ? '我方' : '敌方'
+    const faction = event.side == null ? '' : factionName(this.view, event.side)
     const title = [`第 ${order.turn} 回合`, faction, label].filter(Boolean).join(' · ')
     const refs: ReportRef[] = []
     const objects: ReportObject[] = []
@@ -259,8 +263,17 @@ export class BattleEvents {
     const event = subject(order)
     if (current && this.view.phase === 'reaction') return '等待反制'
     if (current && this.view.decision) return '等待选择'
-    const counter = steps.find(s => s.kind === 'counter')?.refs[0]
-    if (counter && steps.some(s => s.kind === 'negate')) return `被「${this.object(counter)?.name ?? '反制牌'}」反制`
+    // A counter can itself be negated. Only report the original card's fate.
+    const original = event.refs[0]
+    if (event.kind === 'play' && original && 'zid' in original) {
+      const affectsOriginal = (ref?: ReportRef) => ref && 'zid' in ref && ref.zid === original.zid
+      const counter = steps.find(s => s.kind === 'negate' && affectsOriginal(s.refs[1]))?.refs[0]
+      if (counter) return `被「${this.object(counter)?.name ?? '反制牌'}」反制`
+      if (steps.some(s => s.kind === 'counter')) {
+        if (steps.some(s => s.kind === 'resolve' && affectsOriginal(s.refs[0]))) return '反制失效 · 已结算'
+        if (steps.some(s => s.kind === 'cancel' && affectsOriginal(s.refs[0]))) return '效果被阻止'
+      }
+    }
     if (event.kind === 'turnStart') {
       const income = steps.find(s => s.kind === 'income')?.route?.[0]
       const draws = steps.filter(s => s.kind === 'draw' && s.route?.[1] === '手牌').length
@@ -360,7 +373,7 @@ export class BattleEvents {
       if (!card) continue
       this.playing = true
       const reveal = el('div', 'ev-reveal')
-      const actor = play.side === this.view.you ? '我方' : '敌方'
+      const actor = factionName(this.view, play.side)
       reveal.append(el('strong', '', `${actor} · ${card.counter ? '发动反制' : '打出战术牌'}`), cardFace(card))
       this.show(reveal, 2400, play.side)
       return
@@ -370,10 +383,10 @@ export class BattleEvents {
   }
 
   private banner(opening: boolean) {
-    const { active, you, turn, players, opener } = this.view
+    const { active, turn, players, opener } = this.view
     const side = opening ? opener ?? active : active
     const banner = el('div', 'ev-banner')
-    const faction = side === you ? '我方' : '敌方'
+    const faction = factionName(this.view, side)
     banner.append(el('small', '', opening ? '战斗开始' : `第 ${turn} 回合`),
       el('strong', '', faction + (opening ? '先手' : '回合')), el('span', '', players[side]?.name))
     this.show(banner, opening ? 2050 : 1500, side)

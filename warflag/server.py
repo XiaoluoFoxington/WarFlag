@@ -274,7 +274,7 @@ def create_app(
         last = presence.get((room["code"], idx), 0.0)
         return (time.time() - last) <= runtime["presence"]
 
-    def _lobby_view(room: dict, seat: int) -> dict:
+    def _lobby_view(room: dict, seat: int | None) -> dict:
         players: list[Any] = [None, None]
         for idx, s in enumerate(room.get("seats", [])):
             if s.get("joined"):
@@ -305,7 +305,7 @@ def create_app(
             "pending": None,
         }
 
-    def _view(room: dict, seat: int) -> dict:
+    def _view(room: dict, seat: int | None) -> dict:
         game = room.get("game")
         if game is None:
             view = _lobby_view(room, seat)
@@ -325,13 +325,16 @@ def create_app(
         view["rev"] = room.get("rev", 0)
         # A slow client may skip both the result and the next lobby in a poll.
         view["matchRev"] = game.get("matchRev", 0) if game else 0
-        view["you"] = seat
+        # Spectators face the board from the host's side, not a third seat.
+        view["you"] = 0 if seat is None else seat
+        if seat is None:
+            view["spectator"] = True
         view["online"] = [_seat_online(room, 0), _seat_online(room, 1)]
         if room.get("status") == "closed":
             view["phase"] = "closed"
         return view
 
-    def _session(room: dict, seat: int, token: str) -> dict:
+    def _session(room: dict, seat: int | None, token: str) -> dict:
         return {
             "code": room["code"],
             "token": token,
@@ -526,7 +529,7 @@ def create_app(
     async def _unexpected(_request: Request, exc: Exception):  # pragma: no cover
         return JSONResponse(status_code=500, content={"detail": "服务器内部错误"})
 
-    # -- API: info / demo / validate ---------------------------------------
+    # -- API: info / validate ----------------------------------------------
     @app.get("/api/info")
     def api_info(request: Request) -> dict:
         try:
@@ -546,13 +549,6 @@ def create_app(
         if not urls:
             urls = [f"http://127.0.0.1:{actual_port}"]
         return {"urls": urls}
-
-    @app.get("/api/demo")
-    def api_demo() -> dict:
-        try:
-            return _rules().demo_pack()
-        except FileNotFoundError as exc:  # pragma: no cover - defensive
-            raise HTTPException(status_code=503, detail=f"演示规则缺失：{exc}")
 
     @app.post("/api/validate")
     def api_validate(pack: dict = Body(...)) -> dict:
@@ -583,9 +579,9 @@ def create_app(
 
     # -- API: rooms --------------------------------------------------------
     @app.get('/api/rooms')
-    def api_list_rooms() -> JSONResponse:
+    def api_list_rooms(watch: bool = False) -> JSONResponse:
         now = time.time()
-        rooms = [r for r in store.public_lobbies()
+        rooms = [r for r in store.public_lobbies(watch)
                  if now - presence.get((r['code'], 0), 0) <= runtime['presence']]
         return JSONResponse({'rooms': rooms}, headers={'Cache-Control': 'no-store'})
 
@@ -661,6 +657,30 @@ def create_app(
         room = _mutate(code, fn)
         _mark(code, 1)
         return _session(room, 1, token)
+
+    # A shared room code grants only this public projection. No seat token is
+    # minted; watching never writes a room revision or refreshes seat presence.
+    @app.get("/api/rooms/{code}/watch")
+    def api_watch(code: str, after: int | None = Query(default=None), fromList: bool = False) -> dict:
+        code = code.strip().upper()
+        deadline = time.monotonic() + runtime['poll']
+        while after is not None:
+            revision = store.revision(code)
+            remaining = deadline - time.monotonic()
+            if not revision or revision[0] != after or revision[1] == 'closed' or remaining <= 0:
+                break
+            with presence_cond:
+                presence_cond.wait(timeout=min(0.5, remaining))
+        room = store.room_meta(code)
+        if room is None:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if after is None:
+            if room['status'] == 'closed':
+                raise HTTPException(status_code=410, detail="房间已关闭")
+            if fromList and (not room['public'] or not _seat_online(room, 0)):
+                raise HTTPException(status_code=409, detail="房间已不再公开或房主已离线")
+        room['pack'] = pack_of(code)
+        return _session(room, None, '') if after is None else _view(room, None)
 
     @app.get("/api/rooms/{code}/session")
     def api_session(code: str, authorization: str | None = Header(default=None)) -> dict:

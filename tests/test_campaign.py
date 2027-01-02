@@ -6,13 +6,14 @@ import random
 import unittest
 
 from warflag.engine import apply_action, new_game, view_game
-from warflag.rules import demo_pack, validate_pack
+from pathlib import Path
+from warflag.rules import validate_pack
 
 
 class Campaign(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.pack = demo_pack()
+        cls.pack = json.loads(Path(__file__).with_name('mechanics.json').read_text('utf8'))
         validate_pack(cls.pack)
 
     def setup_game(self, first, countries=(0, 0)):

@@ -1,0 +1,467 @@
+{
+  "version": 1,
+  "name": "Integration fixture",
+  "description": "",
+  "author": "WarFlag",
+  "units": [
+    {
+      "name": "步兵",
+      "description": "可在陆战线部署，抵达对方底格即可攻陷该战线。每次可沿直线移动一至两格。",
+      "hooks": [],
+      "uid": 0,
+      "branch": "land",
+      "cost": 1,
+      "moves": 1,
+      "movement": "x, x, 2, x, x,\nx, x, 2, x, x,\n2, 2, o, 2, 2,\nx, x, 2, x, x,\nx, x, 2, x, x.",
+      "attack": "x, f, x,\nf, o, f,\nx, f, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": false,
+      "capture": true,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "坦克",
+      "description": "机械陆军，移动时遇到陆军可直接消灭（移动攻击），可攻陷战线。",
+      "hooks": [],
+      "uid": 1,
+      "branch": "land",
+      "cost": 4,
+      "moves": 2,
+      "movement": "x, x, 2, x, x,\nx, x, 2, x, x,\n2, 2, o, 2, 2,\nx, x, 2, x, x,\nx, x, 2, x, x.",
+      "attack": "x, f, x,\nf, o, f,\nx, f, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": true,
+      "capture": true,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "驱逐舰",
+      "description": "在海战线和前线移动与作战，可以攻陷对方海战线。",
+      "hooks": [],
+      "uid": 2,
+      "branch": "sea",
+      "cost": 3,
+      "moves": 1,
+      "movement": "x, x, 2, x, x,\nx, x, 2, x, x,\n2, 2, o, 2, 2,\nx, x, 2, x, x,\nx, x, 2, x, x.",
+      "attack": "x, f, x,\nf, o, f,\nx, f, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": false,
+      "capture": true,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "战斗机",
+      "description": "机械空军，出机场后可上下左右逐格移动。被击杀时改为消灭；被毁灭时其所属玩家加 2 点费用。",
+      "hooks": [
+        {
+          "event": "kill",
+          "when": "before",
+          "scope": "unit",
+          "blocks": [
+            {
+              "op": "cancel"
+            },
+            {
+              "op": "remove",
+              "target": "unit"
+            }
+          ]
+        },
+        {
+          "event": "destroy",
+          "when": "after",
+          "scope": "unit",
+          "blocks": [
+            {
+              "op": "fee",
+              "target": "owner",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "uid": 3,
+      "branch": "air",
+      "cost": 10,
+      "moves": 4,
+      "movement": "x, 2, x,\n2, o, 2,\nx, 2, x.",
+      "attack": "f, f, f,\nf, o, f,\nf, f, f.",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": true,
+      "capture": false,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "轰炸机",
+      "description": "特殊空军：可在全图任意位置移动，只能进行移动攻击，攻击后返回机场，往返只消耗一次移动费用。",
+      "hooks": [],
+      "uid": 4,
+      "branch": "air",
+      "cost": 6,
+      "moves": 2,
+      "movement": "4.",
+      "attack": "x, x, x,\nx, f, x,\nx, x, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": true,
+      "machine": false,
+      "capture": false,
+      "mode": "bomber",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "运输舰",
+      "description": "无法攻击。可在舰上部署步兵和坦克，最多载运 2 个单位。载员可按自身移动规则下船。",
+      "hooks": [],
+      "uid": 5,
+      "branch": "sea",
+      "cost": 3,
+      "moves": 2,
+      "movement": "x, 1, x,\n1, o, 1,\nx, 1, x.",
+      "attack": "",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": false,
+      "capture": false,
+      "mode": "transport",
+      "cargo": [
+        0,
+        1
+      ],
+      "capacity": 2,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "防空塔",
+      "description": "特殊陆军：不可移动，部署在己方陆战线与前线的交界处，保护该战线；空军进入即被毁灭，非空军不受影响。",
+      "hooks": [],
+      "uid": 6,
+      "branch": "land",
+      "cost": 2,
+      "moves": 0,
+      "movement": "",
+      "attack": "",
+      "damage": "destroy",
+      "targets": [],
+      "cross": false,
+      "machine": false,
+      "capture": false,
+      "mode": "tower",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "侦察兵",
+      "description": "普通陆军，不可攻陷：适合前出骚扰与卡位。",
+      "hooks": [],
+      "uid": 7,
+      "branch": "land",
+      "cost": 1,
+      "moves": 2,
+      "movement": "x, x, 2, x, x,\nx, x, 2, x, x,\n2, 2, o, 2, 2,\nx, x, 2, x, x,\nx, x, 2, x, x.",
+      "attack": "x, f, x,\nf, o, f,\nx, f, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": false,
+      "machine": false,
+      "capture": false,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "两栖战车",
+      "description": "跨战线作战单位：可同时在陆战线与海战线移动与攻击，机械单位，可攻陷战线。",
+      "hooks": [],
+      "uid": 8,
+      "branch": "sea",
+      "cost": 5,
+      "moves": 1,
+      "movement": "x, x, 2, x, x,\nx, x, 2, x, x,\n2, 2, o, 2, 2,\nx, x, 2, x, x,\nx, x, 2, x, x.",
+      "attack": "x, f, x,\nf, o, f,\nx, f, x.",
+      "damage": "kill",
+      "targets": [],
+      "cross": true,
+      "machine": true,
+      "capture": true,
+      "mode": "normal",
+      "cargo": [],
+      "capacity": 0,
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    }
+  ],
+  "cards": [
+    {
+      "name": "发展",
+      "description": "通用战术牌：打出后额外获得一张战术牌。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "draw",
+              "target": "self",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "zid": 0,
+      "cost": 1,
+      "copies": 4,
+      "country": null,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "none",
+      "counter": false
+    },
+    {
+      "name": "隐匿",
+      "description": "打出后指定一个友方单位，使其本回合与下一回合无法被自动攻击。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "hide",
+              "target": "chosen",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "zid": 1,
+      "cost": 2,
+      "copies": 2,
+      "country": null,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "friend",
+      "counter": false
+    },
+    {
+      "name": "反制",
+      "description": "敌方打出通用战术牌后，在反制窗口打出此牌，使其效果失效。",
+      "hooks": [],
+      "zid": 2,
+      "cost": 1,
+      "copies": 2,
+      "country": null,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "none",
+      "counter": true
+    },
+    {
+      "name": "大动员",
+      "description": "打出后，接下来的 3 次部署无需消耗费用。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "free",
+              "target": "self",
+              "value": 3
+            }
+          ]
+        }
+      ],
+      "zid": 3,
+      "cost": 3,
+      "copies": 2,
+      "country": null,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "none",
+      "counter": false
+    },
+    {
+      "name": "苍海之潮",
+      "description": "苍海联邦专属：指定一个友方单位，本回合与下一回合无法被自动攻击。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "hide",
+              "target": "chosen",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "zid": 4,
+      "cost": 1,
+      "copies": 2,
+      "country": 0,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "friend",
+      "counter": false
+    },
+    {
+      "name": "沙暴补给",
+      "description": "赤砂汗国专属：打出后立即获得 2 点费用。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "fee",
+              "target": "self",
+              "value": 2
+            }
+          ]
+        }
+      ],
+      "zid": 5,
+      "cost": 0,
+      "copies": 2,
+      "country": 1,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "none",
+      "counter": false
+    },
+    {
+      "name": "高空侦察",
+      "description": "青空自治领专属：打出后额外获得一张战术牌。",
+      "hooks": [
+        {
+          "event": "play",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "draw",
+              "target": "self",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "zid": 6,
+      "cost": 1,
+      "copies": 2,
+      "country": 2,
+      "art": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "target": "none",
+      "counter": false
+    }
+  ],
+  "countries": [
+    {
+      "name": "苍海联邦",
+      "description": "特征：海权：每回合开始时额外获得 1 点费用；起始手牌含专属战术牌「苍海之潮」。",
+      "hooks": [
+        {
+          "event": "income",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "fee",
+              "target": "self",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "cid": 0,
+      "fee": 0,
+      "cards": [
+        4
+      ],
+      "lines": [
+        "land",
+        "sea",
+        "land",
+        "sea",
+        "land"
+      ],
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "back": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "赤砂汗国",
+      "description": "特征：陆权：起始拥有 2 点额外费用；起始手牌含专属战术牌「沙暴补给」。",
+      "hooks": [],
+      "cid": 1,
+      "fee": 2,
+      "cards": [
+        5
+      ],
+      "lines": [
+        "land",
+        "land",
+        "sea",
+        "land",
+        "land"
+      ],
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "back": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    },
+    {
+      "name": "青空自治领",
+      "description": "特征：空权：每回合开始时额外获得一张战术牌；起始手牌含专属战术牌「高空侦察」。",
+      "hooks": [
+        {
+          "event": "turnStart",
+          "when": "after",
+          "scope": "self",
+          "blocks": [
+            {
+              "op": "draw",
+              "target": "self",
+              "value": 1
+            }
+          ]
+        }
+      ],
+      "cid": 2,
+      "fee": 0,
+      "cards": [
+        6
+      ],
+      "lines": [
+        "sea",
+        "land",
+        "land",
+        "land",
+        "sea"
+      ],
+      "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4=",
+      "back": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxIDEiPjxyZWN0IHdpZHRoPScxJyBoZWlnaHQ9JzEnLz48L3N2Zz4="
+    }
+  ]
+}

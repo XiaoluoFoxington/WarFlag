@@ -111,8 +111,12 @@ class Nations(unittest.TestCase):
         self.act('deploy', uid=0, pos=36)
         self.act('play', zid=25, target=1)
         self.assertNotIn('B1', self.view()['decision']['options'])
-        self.decide()
-        self.assertEqual(self.g['pieces'][0]['pos'], 10)
+        cells = self.view()['decision']['dropCells']
+        self.assertNotIn('dropCells', self.view(1)['decision'])
+        self.assertNotIn(36, cells)  # occupied
+        self.assertNotIn(1, cells)  # enemy territory
+        self.decide(cells.index(19))
+        self.assertEqual(self.g['pieces'][0]['pos'], 19)
         self.act('end')
         for _ in range(3):
             self.decide()
@@ -173,10 +177,35 @@ class Nations(unittest.TestCase):
         self.assertEqual(self.b['marks']['本轮已反击'], 1)
         self.assertEqual([pc['pos'] for pc in self.g['pieces']], [19])
 
+    def test_fighter_only_attacks_aircraft(self):
+        self.start(1, 2)
+        fighter = self.piece(8, 0, 21)
+        air = [u['uid'] for u in self.pack['units'] if u['branch'] == 'air']
+        self.assertCountEqual(self.pack['units'][8]['targets'], air)
+        targets = [self.piece(uid, 1, pos) for uid, pos in zip(air, [15, 16, 17])]
+        for uid, pos in [(0, 20), (5, 22)]:
+            victim = self.piece(uid, 1, pos)
+            with self.assertRaises(ValueError):
+                self.act('attack', id=fighter, target=victim)
+        self.assertCountEqual([a['target'] for a in self.view()['legal'] if a['type'] == 'attack'], targets)
+        self.act('attack', id=fighter, target=targets[1])
+        self.assertNotIn(targets[1], [pc['id'] for pc in self.g['pieces']])
+
+    def test_fighter_auto_fire_also_requires_aircraft(self):
+        for uid in (0, 8):
+            with self.subTest(uid=uid):
+                self.start(1, 2)
+                self.piece(8, 1, 15)
+                mover = self.piece(uid, 0, 25)
+                self.act('move', id=mover, pos=20)
+                self.assertEqual(any(pc['id'] == mover for pc in self.g['pieces']), uid == 0)
+
     def test_only_a_fallen_aircraft_can_retaliate_against_aircraft(self):
         for uid in (0, 5, 8):
             with self.subTest(uid=uid):
                 self.start(1, 0)
+                # Give the attacker unrestricted targets to isolate the retaliation filter.
+                self.pack['units'][8]['targets'] = []
                 fighter = self.piece(8, 0, 20)
                 target = self.piece(uid, 1, 15)
                 self.piece(0, 0, 16)
@@ -256,6 +285,30 @@ class Nations(unittest.TestCase):
         self.assertIsNone(self.g['winner'])
         self.assertEqual(self.a['fee'], 16)
         self.assertEqual(self.view()['players'][0]['lines'][0], 'sea')
+
+    def test_soviet_upgrades_only_on_first_two_deployments(self):
+        self.start(1, 2)
+        pid = self.piece(1, 0, 7)
+        self.act('move', id=pid, pos=2)
+        self.decide()  # infantry
+        self.act('end')
+        self.b['fee'] = 50
+        self.act('deploy', uid=1, pos=1)  # tank uses the first slot
+        with self.assertRaises(ValueError):
+            self.act('deploy', uid=0, pos=3)
+        self.act('deploy', uid=10, pos=3)
+        self.assertEqual(self.b['reserves'], 0)
+        with self.assertRaises(ValueError):
+            self.act('deploy', uid=10, pos=4)
+        self.act('deploy', uid=0, pos=4)
+        self.b['reserves'] = 1  # independent five-death bonus
+        self.act('deploy', uid=10, pos=1)
+        self.assertEqual(self.b['reserves'], 0)
+        self.act('end')
+        self.act('end')
+        self.act('deploy', uid=10, pos=3)
+        self.act('deploy', uid=10, pos=4)
+        self.assertEqual(self.b['reserves'], 0)
 
     def test_soviet_loss_three_upgrade_and_winter(self):
         self.start(1, 2)

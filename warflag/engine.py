@@ -450,7 +450,8 @@ def new_game(pack, players, opener=None):
 
 
 def view_game(game, pack, side):
-    if side not in (0, 1):
+    """None is a spectator: never project a player's private orders or hand."""
+    if side not in (0, 1, None):
         raise ValueError("无效座位")
     players = [
         {
@@ -468,6 +469,9 @@ def view_game(game, pack, side):
         pending = {"side": game["pending"]["side"], "zid": game["pending"]["zid"]}
         if game["pending"].get("target") is not None:
             pending["target"] = game["pending"]["target"]
+        play = game.get('pendingPlay')
+        if play and play.get('counters'):
+            pending.update(original=play['zid'], depth=len(play['counters']))
     result = {
         "players": players,
         "pieces": [dict(pc) for pc in game["pieces"]],
@@ -475,7 +479,7 @@ def view_game(game, pack, side):
         "active": game["active"],
         "winner": game["winner"],
         "phase": game["phase"],
-        "hand": list(game["players"][side]["hand"]),
+        "hand": list(game["players"][side]["hand"]) if side is not None else [],
         "deckCount": len(game["deck"]),
         "discard": list(game["discard"]),
         "logs": game["logs"][-WINDOW:],
@@ -483,7 +487,7 @@ def view_game(game, pack, side):
         "opener": game.get('opener', (game['active'] + game['turn'] - 1) % 2),
         "plays": [dict(play) for play in game.get('plays', [])],
         "lastMove": dict(game['lastMove']) if 'lastMove' in game else None,
-        "legal": _legal_actions(game, pack, side),
+        "legal": _legal_actions(game, pack, side) if side is not None else [],
         "pending": pending,
     }
     if 'choices' in game:
@@ -492,11 +496,15 @@ def view_game(game, pack, side):
         for piece in result['pieces']:
             piece.update(moveLimit=powers.move_limit(game, piece, _unit(pack, piece['uid'])),
                          resting=piece.get('restTurn') == game['turn'])
-        p = game['players'][side]
-        result['prices'] = {str(z): powers.card_cost(game, p, _card(pack, z)) for z in set(p['hand'])}
+        if side is not None:
+            p = game['players'][side]
+            result['prices'] = {str(z): powers.card_cost(game, p, _card(pack, z)) for z in set(p['hand'])}
         if game['choices'] and game['phase'] == 'command':
             q = game['choices'][0]
-            result['decision'] = dict(side=q['side'], title=q['title'], options=list(q['labels']) if q['side'] == side else [])
+            result['decision'] = dict(side=q['side'], title=q['title'] if side is not None else '等待选择',
+                                      options=list(q['labels']) if q['side'] == side else [])
+            if q['kind'] == 'drop' and q['side'] == side:
+                result['decision']['dropCells'] = list(q['values'])
     return result
 
 
@@ -516,7 +524,8 @@ def _push_plan(game, pack, side, x):
             return None
         chain.append(p)
         cy += fy
-        if not 0 <= cy <= 7:
+        # A deployment may fill our half, never push across the dashed midline.
+        if abs(cy - board.back_y(side)) >= board.H // 2:
             return None
     plan = {}
     for p in chain:
@@ -1145,19 +1154,39 @@ def _apply_play(cb, side, action, offered=False):
     _resolve_play(cb, side, zid, target)
 
 
+def _resolve_reaction(cb):
+    """Resolve from the last counter back to the original paid play."""
+    game, pack = cb.game, cb.pack
+    play = game['pendingPlay']
+    game.update(pending=None, pendingPlay=None, phase='command')
+    counters = play.get('counters', [])
+    while counters:
+        side, zid = counters.pop()
+        card = _card(pack, zid)
+        cb.paid = card['cost']
+        if _emit(cb, 'play', 'before', side=side, card=card, chosen=None):
+            cb.log(f"反制牌 {card['name']} 效果被阻止", 'cancel', side, card)
+            continue
+        _emit(cb, 'play', 'after', side=side, card=card, chosen=None)
+        # A successful counter consumes the preceding card without firing its hooks.
+        if counters:
+            victim = _card(pack, counters.pop()[1])
+            cb.log(f"反制牌 {victim['name']} 的效果被反制", 'negate', side, card, victim)
+        else:
+            original = _card(pack, play['zid'])
+            cb.log(f"战术牌 {original['name']} 的效果被反制", 'negate', side, card, original)
+            return
+    cb.paid = play.get('cost', _card(pack, play['zid'])['cost'])
+    _resolve_play(cb, play['side'], play['zid'], play.get('target'))
+
+
 def _apply_pass(cb, side):
     game = cb.game
     pend = game.get("pending")
     if game.get("phase") != "reaction" or not pend or pend.get("side") != side:
         raise ValueError("当前无法放弃响应")
-    pp = game.get("pendingPlay")
-    game["pending"] = None
-    game["pendingPlay"] = None
-    game["phase"] = "command"
     cb.log(f"{game['players'][side]['name']} 放弃反制", 'pass', side, side, _card(cb.pack, pend['zid']))
-    if pp:
-        cb.paid = pp.get('cost', _card(cb.pack, pp['zid'])['cost'])
-        _resolve_play(cb, pp["side"], pp["zid"], pp.get("target"))
+    _resolve_reaction(cb)
 
 
 def _apply_counter(cb, side, action):
@@ -1178,14 +1207,12 @@ def _apply_counter(cb, side, action):
     p["fee"] -= cost
     p["hand"].remove(zid)
     game["discard"].append(zid)
-    game["pending"] = None
-    game["pendingPlay"] = None
-    game["phase"] = "command"
     cb.play(side, card)
-    if not _emit(cb, "play", "before", side=side, card=card, chosen=None):
-        _emit(cb, "play", "after", side=side, card=card, chosen=None)
-    original = _card(pack, pend['zid'])
-    cb.log(f"战术牌 {original['name']} 的效果被反制", 'negate', side, card, original)
+    game['pendingPlay'].setdefault('counters', []).append((side, zid))
+    if _has_counter(game, pack, 1 - side):
+        pend.update(side=1 - side, zid=zid)
+    else:
+        _resolve_reaction(cb)
 
 
 def _apply_end(cb, side):

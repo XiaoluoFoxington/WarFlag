@@ -145,6 +145,23 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(sorted(p["pos"] for p in g["pieces"]), [30, 35])
         self.assertEqual(g["players"][0]["fee"], 48)
 
+    def test_deploy_push_stops_at_midline_for_both_sides(self):
+        for side, back, step in [(0, 35, -5), (1, 0, 5)]:
+            with self.subTest(side=side):
+                g = self.reset(active=side)
+                deploy = dict(type='deploy', uid=0, pos=back)
+                for _ in range(4):
+                    apply_action(g, self.pack, side, deploy)
+                self.assertNotIn(dict(deploy, cost=1), self.legal())
+                self.assertIn(dict(deploy, pos=back + 2, cost=1), self.legal())
+                with self.assertRaises(ValueError):
+                    apply_action(g, self.pack, side, deploy)
+                self.assertEqual([pc['pos'] for pc in g['pieces']], [back + i * step for i in (3, 2, 1, 0)])
+                self.assertEqual(g['players'][side]['fee'], 46)
+                # Normal movement can cross the line and opens the column again.
+                apply_action(g, self.pack, side, dict(type='move', id=1, pos=back + 4 * step))
+                self.assertIn(dict(deploy, cost=1), self.legal())
+
     def test_deploy_air_airfield(self):
         g = self.reset()
         apply_action(g, self.pack, 0, {"type": "deploy", "uid": 2, "pos": board.airfield_positions(0)[0]})

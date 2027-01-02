@@ -1,4 +1,4 @@
-"""Unit tests for warflag.rules (pack validation, matrix parser, demo pack).
+"""Unit tests for warflag.rules (pack validation and matrix parser).
 
 Runs with either ``python -m unittest`` or ``pytest``.
 """
@@ -9,10 +9,10 @@ import base64
 import copy
 import json
 import unittest
+from pathlib import Path
 
 from warflag.rules import (
     MAX_PACK_BYTES,
-    demo_pack,
     parse_matrix,
     validate_entity_file,
     validate_pack,
@@ -183,20 +183,12 @@ class ParseMatrixTests(unittest.TestCase):
             parse_matrix("1, 2,\n3, 4")
 
 
-class DemoPackTests(unittest.TestCase):
-    def test_demo_is_valid(self) -> None:
-        pack = demo_pack()
+class FixtureTests(unittest.TestCase):
+    def test_fixture_covers_mechanisms(self) -> None:
+        pack = json.loads(Path(__file__).with_name('mechanics.json').read_text('utf8'))
         validate_pack(pack)
         self.assertEqual(pack["version"], 1)
         self.assertEqual(len(pack["countries"]), 3)
-
-    def test_demo_is_fresh_copy(self) -> None:
-        first = demo_pack()
-        first["units"][0]["name"] = "改动"
-        self.assertNotEqual(demo_pack()["units"][0]["name"], "改动")
-
-    def test_demo_covers_mechanisms(self) -> None:
-        pack = demo_pack()
         modes = {u["mode"] for u in pack["units"]}
         self.assertEqual(modes, {"normal", "tower", "bomber", "transport"})
         self.assertTrue(any(u["cross"] for u in pack["units"]))

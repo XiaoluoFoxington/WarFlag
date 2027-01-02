@@ -143,6 +143,10 @@
 .bf-dialog::backdrop { background: #030c13b8; backdrop-filter: blur(4px); }
 .bf-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); }
 .bf-dialog-head h2 { font-size: 17px; letter-spacing: .04em; }
+.bf-dialog.bf-reaction { border:2px solid #ffc477; box-shadow:0 18px 80px #000d, 0 0 36px #f5a34344 }
+.bf-reaction .bf-dialog-head { background:#442819; border-color:#b88046; color:#ffda99 }
+.bf-reaction .bf-dialog-head h2 { font-size:clamp(18px,4vw,24px) }
+.bf-reaction .bf-dialog-body .bf-btn { min-height:44px; white-space:normal; overflow-wrap:anywhere }
 .bf-dialog-body { padding: 18px; display: flex; flex-direction: column; gap: 12px;  }
 .bf-row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 .bf-recover-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; border: 1px solid #2a424c; background: #0c1c24; }

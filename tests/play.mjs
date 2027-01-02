@@ -318,11 +318,11 @@ async function defaultRules() {
 }
 async function workshop(p) {
   await btn(p,'规则工坊').click()
-  await btn(p,'复制机制演示').click()
+  const original=JSON.parse(await readFile(new URL('mechanics.json',import.meta.url),'utf8'))
+  await p.locator('input[type=file]').first().setInputFiles({name:'mechanics.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(original))})
   await p.locator('.wf-ws-bar').waitFor()
   await shot(p,'editor')
-  const original=await (await fetch(url+'/api/demo')).json()
-  const data=await downloaded(p,btn(p,'导出规则包').first(),'demo.json')
+  const data=await downloaded(p,btn(p,'导出规则包').first(),'fixture.json')
   for (const key of Object.keys(original)) {
     assert.ok(JSON.stringify(data[key]) === JSON.stringify(original[key]) ||
       (await import('node:util')).isDeepStrictEqual(data[key],original[key]), `Lossy editor round trip: ${key}`)
@@ -360,7 +360,7 @@ async function workshop(p) {
   // Make the stack and asymmetric free move deterministic despite random draws.
   data.countries.at(-1).cards.push(6)
   data.units[0].movement=data.units[0].movement.replace('2','0').replace('2','1234')
-  await p.locator('input[type=file]').first().setInputFiles({name:'demo.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
+  await p.locator('input[type=file]').first().setInputFiles({name:'fixture.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
   await p.locator('.wf-ws-bar').waitFor()
   await btn(p,'← 规则库').click()
   await btn(p,'开房').nth(1).waitFor()
@@ -378,9 +378,43 @@ async function api(ticket,action) {
   assert.ok(res.ok, `action ${action.type} failed: ${data.detail}`)
   return data
 }
+async function counterAndDrop() {
+  const pack=JSON.parse(await readFile(new URL('../docs/other/默认规则.pack.json',import.meta.url),'utf8'))
+  pack.countries[0].cards=[4,0,25]
+  pack.cards.find(c=>c.zid===25).country=0
+  pack.countries[0].fee=20
+  const post=async(path,body)=>{
+    const res=await fetch(url+'/api/rooms'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+    assert.ok(res.ok,`Room setup ${res.status}`)
+    return res.json()
+  }
+  const a=await post('',{name:'甲',pack}), b=await post(`/${a.code}/join`,{name:'乙'})
+  for(const t of [a,b]) await api(t,{type:'choose',cid:0})
+  await api(a,{type:'start',opener:0})
+  await api(a,{type:'play',zid:0})
+  const p=await page(390,844,true)
+  await p.goto(url); await btn(p,'继续对局').tap(); await btn(p,'使用恢复码').tap()
+  await p.getByLabel('房间码').fill(a.code); await p.getByLabel('个人恢复码').fill(a.token)
+  await btn(p,'恢复对局').tap(); await p.locator('.bf-board').waitFor()
+  await api(b,{type:'counter',zid:4})
+  const dialog=p.locator('dialog.bf-reaction')
+  await dialog.getByText('是否反制对方的反制牌？').waitFor()
+  await shot(p,'counter-phone')
+  await dialog.getByRole('button',{name:/打出「反制」/}).tap()
+  await dialog.waitFor({state:'detached'})
+  const deployed=await api(a,{type:'deploy',uid:0,pos:35})
+  const drop=await api(a,{type:'play',zid:25,target:deployed.pieces[0].id})
+  await p.getByText('点击地图高亮格空降').waitFor()
+  const pos=drop.decision.dropCells.find(n=>n>=10 && n<30)
+  const cell=p.locator(`.bf-cell[data-pos="${pos}"]`)
+  await cell.tap(); await cell.locator('.bf-piece').waitFor()
+  assert.equal((await api(a)).pieces[0].pos,pos)
+  await p.context().close()
+}
 async function run() {
   await launch()
   browser = await chromium.launch({channel,headless:true})
+  await counterAndDrop()
   await defaultRules()
   await blankWorkshop()
   const a=await page(1440,900), b=await page(390,844,true)
@@ -422,23 +456,36 @@ async function run() {
   await b.locator('.ev-banner').getByText('敌方先手').waitFor()
   await a.locator('.ev-banner').waitFor({state:'detached'})
   await shot(a,'board'); await shot(b,'board-phone')
+  const watcher = await page(390,844,true)
+  await watcher.goto(url)
+  await btn(watcher,'观战').tap()
+  await watcher.locator('.wf-public-entry').filter({hasText:ta.code}).tap()
+  await watcher.getByText('观战中',{exact:true}).waitFor()
+  assert.equal(await watcher.locator('.bf-cell').count(),40)
+  for (const label of ['席位','结束回合','投降','再来一局']) assert.equal(await btn(watcher,label).isVisible(),false)
+  assert.equal(await watcher.locator('.bf-tray button').count(),0)
+  assert.equal(await watcher.evaluate(()=>localStorage.getItem('warflag.seats.v1')),null)
+  await shot(watcher,'watch-phone')
+  await btn(watcher,'退出').tap()
+  await btn(watcher,'创建房间').waitFor()
+  await watcher.context().close()
   const [host,guest]=await Promise.all([api(ta),api(tb)])
   assert.equal(host.phase,'command'); assert.equal(host.rev,guest.rev)
   assert.equal(host.active,0)
   assert.equal(host.you,0); assert.equal(guest.you,1)
   assert.ok(!('hand' in host.players[1]) && !('deck' in guest))
-  const demo = await (await fetch(url+'/api/demo')).json()
+  const fixture = JSON.parse(await readFile(new URL('mechanics.json',import.meta.url),'utf8'))
   for (const [p,view] of [[a,host],[b,guest]]) {
     assert.equal(await p.locator('.bf-towerslot').count(),0)
     const foe = view.players[1-view.you]
-    const back = demo.countries.find(c=>c.cid===foe.cid).back
+    const back = fixture.countries.find(c=>c.cid===foe.cid).back
     assert.ok(back && await p.locator('.bf-back:visible:not(.bf-deck .bf-back)').evaluateAll((images,src)=>
       images.length>0 && images.every(img=>img.src===src && getComputedStyle(img).filter==='none'), back))
   }
   const [active,idle] = host.active ? [tb,ta]:[ta,tb]
   const before = await api(active)
   const deploy = before.legal.find(cmd=>cmd.type==='deploy' && cmd.uid===0 && cmd.pos<40)
-  assert.ok(deploy,'The demo must allow first turn deployment')
+  assert.ok(deploy,'The fixture must allow first turn deployment')
   let playing=host.active?b:a
   const click=async loc=>playing===b?loc.tap():loc.click()
   const action=async (type,loc)=>{
@@ -558,7 +605,7 @@ async function run() {
   assert.deepEqual(sequence.slice(0,2), ['发动战术','结算'])
   assert.ok(sequence.length >= 3)
   await shot(b,'report-sequence')
-  await b.locator('.ev-sheet .ev-card').getByText(demo.cards.find(c=>c.zid===zid).name,{exact:true}).waitFor()
+  await b.locator('.ev-sheet .ev-card').getByText(fixture.cards.find(c=>c.zid===zid).name,{exact:true}).waitFor()
   await btn(b,'关闭').tap()
   const unload=b.locator('.ev-row[data-kind="disembark"]')
   await unload.locator('.ev-target').nth(1).tap()
@@ -628,7 +675,7 @@ async function run() {
   assert.equal((await api(tb)).active,1)
   assert.equal((await api(ta)).pieces.length,1)
   assert.equal((await seat(b)).code,ta.code)
-  const tower = demo.units.find(unit=>unit.mode==='tower')
+  const tower = fixture.units.find(unit=>unit.mode==='tower')
   await choose(`.bf-unitcard[data-uid="${tower.uid}"]`)
   assert.equal(await b.locator('.bf-towerslot img').count(),0)
   assert.equal(await b.locator('.bf-floating .bf-mx-hit').count(),2)

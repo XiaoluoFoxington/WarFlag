@@ -61,12 +61,13 @@ export interface ReportEntry {
   kind: string; side: Side | null; refs: ReportRef[]; action?: number; route?: string[]; cost?: number
 }
 export interface View {
+  spectator?: boolean // you is the board orientation only in spectator mode
   public: boolean
   code: string; rev: number; you: Side; phase: 'lobby' | 'command' | 'reaction' | 'finished' | 'closed'
   players: [Player, Player | null]; online: [boolean, boolean]; turn: number; active: Side; winner: Side | null
   pieces: Piece[]; hand: number[]; deckCount: number; discard: number[]; logs: string[]; legal: Legal[]
-  pending: { side: Side; zid: number; target?: number } | null
-  decision?: { side: Side; title: string; options: string[] }
+  pending: { side: Side; zid: number; target?: number; original?: number; depth?: number } | null
+  decision?: { side: Side; title: string; options: string[]; dropCells?: number[] }
   prices?: Record<number, number>
   opener?: Side
   matchRev?: number

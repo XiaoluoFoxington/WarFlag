@@ -272,16 +272,17 @@ class Storage:
                 conn.close()
 
     # -- lightweight reads --------------------------------------------------
-    def public_lobbies(self) -> list[dict]:
-        """Expose only open seats and short labels, never pack or game documents."""
+    def public_lobbies(self, watch: bool = False) -> list[dict]:
+        """Spectators can also enter full rooms and ongoing matches."""
         with closing(self._connect()) as conn:
             rows = conn.execute('''
                 SELECT r.code, h.name AS host, p.title
                 FROM public_rooms p JOIN rooms r ON r.code=p.code
                 JOIN seats h ON h.code=r.code AND h.seat=0 AND h.joined=1
-                JOIN seats g ON g.code=r.code AND g.seat=1 AND g.joined=0
-                WHERE r.status='lobby' ORDER BY r.updated DESC, r.code
-            ''').fetchall()
+                JOIN seats g ON g.code=r.code AND g.seat=1
+                WHERE r.status!='closed' AND (? OR (r.status='lobby' AND g.joined=0))
+                ORDER BY r.updated DESC, r.code
+            ''', (watch,)).fetchall()
         return [dict(row) for row in rows]
 
     def revision(self, code: str) -> tuple[int, str] | None:

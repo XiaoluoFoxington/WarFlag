@@ -1,4 +1,4 @@
-"""WarFlag rule-pack validation, matrix parsing and the bundled demo pack.
+"""WarFlag rule-pack validation and matrix parsing.
 
 Public API (see docs/CONTRACT.md):
 
@@ -6,7 +6,6 @@ Public API (see docs/CONTRACT.md):
   with a Simplified-Chinese message on the first problem found.
 * ``parse_matrix(text, attack=False)`` -- parse the brief's comma/newline matrix
   notation into an offset -> value mapping.
-* ``demo_pack()`` -- load ``warflag/demo.json`` as a fresh ``dict``.
 * ``validate_entity_file(obj)`` -- validate a standalone editor file
   ``{version:1, kind, data}``.
 
@@ -21,7 +20,6 @@ import binascii
 import json
 import math
 import re
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from warflag.effects import validate_hooks
@@ -31,7 +29,6 @@ __all__ = [
     "validate_pack",
     "validate_entity_file",
     "parse_matrix",
-    "demo_pack",
     "MAX_PACK_BYTES",
     "MAX_IMAGE_BYTES",
 ]
@@ -525,15 +522,3 @@ def validate_entity_file(obj: Dict[str, Any]) -> None:
         _card(data, "实体文件.data")
     else:
         _country(data, "实体文件.data")
-
-
-def demo_pack() -> Dict[str, Any]:
-    """Return a fresh copy of the bundled demo pack (``warflag/demo.json``)."""
-    path = Path(__file__).with_name("demo.json")
-    if not path.is_file():
-        raise ValueError(f"内置演示包缺失：{path}")
-    with path.open("r", encoding="utf-8") as handle:
-        data = json.load(handle)
-    if not isinstance(data, dict):
-        raise ValueError("内置演示包格式错误：顶层必须是 JSON 对象")
-    return data

@@ -19,7 +19,6 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from warflag import rules
 from warflag.server import create_app
 
 
@@ -96,17 +95,17 @@ class FakeEngine:
             "active": game["active"],
             "winner": game["winner"],
             "pieces": list(game["pieces"]),
-            "hand": list(game["players"][side]["hand"]),
+            "hand": list(game["players"][side]["hand"]) if side is not None else [],
             "deckCount": len(game["deck"]),
             "discard": list(game["discard"]),
             "logs": list(game["logs"]),
-            "legal": [{"type": "end", "cost": 0}],
+            "legal": [{"type": "end", "cost": 0}] if side is not None else [],
             "pending": game["pending"],
         }
 
 
-def _demo():
-    return rules.demo_pack()
+def _fixture_pack():
+    return json.loads(Path(__file__).with_name('mechanics.json').read_text('utf8'))
 
 
 def _two_cids(pack):
@@ -137,7 +136,7 @@ class ServerTestBase(unittest.TestCase):
 
     # -- helpers ------------------------------------------------------------
     def create_room(self, name="房主"):
-        r = self.client.post("/api/rooms", json={"name": name, "pack": _demo()})
+        r = self.client.post("/api/rooms", json={"name": name, "pack": _fixture_pack()})
         self.assertEqual(r.status_code, 200, r.text)
         session = r.json()
         self.assertIn("code", session)
@@ -160,7 +159,7 @@ class ServerTestBase(unittest.TestCase):
         guest_session["view"] = self.client.get(
             f"/api/rooms/{code}/session", headers=self.auth(guest_session["token"])
         ).json()["view"]
-        cid_a, cid_b = _two_cids(_demo())
+        cid_a, cid_b = _two_cids(_fixture_pack())
         r = self.client.post(
             f"/api/rooms/{code}/action",
             json={"rev": session["view"]["rev"], "action": {"type": "choose", "cid": cid_a}},
@@ -217,7 +216,7 @@ class LobbyTests(ServerTestBase):
             self.assertEqual(listing(), rooms)
 
     def test_public_room_persists_but_waits_for_host_after_restart(self):
-        host = self.client.post('/api/rooms', json={'name':'甲', 'pack':_demo(), 'public':True}).json()
+        host = self.client.post('/api/rooms', json={'name':'甲', 'pack':_fixture_pack(), 'public':True}).json()
         code = host['code']
         self.assertEqual(self.client.get('/api/rooms').json()['rooms'][0]['code'], code)
         with TestClient(create_app(self.db, engine=self.fake)) as other:
@@ -245,27 +244,26 @@ class LobbyTests(ServerTestBase):
         self.assertTrue(all(ch in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" for ch in code))
 
     def test_rejects_bad_name_and_pack(self):
-        r = self.client.post("/api/rooms", json={"name": "   ", "pack": _demo()})
+        r = self.client.post("/api/rooms", json={"name": "   ", "pack": _fixture_pack()})
         self.assertEqual(r.status_code, 400)
         self.assertIn("detail", r.json())
-        bad = _demo()
+        bad = _fixture_pack()
         bad["units"] = []
         r = self.client.post("/api/rooms", json={"name": "甲", "pack": bad})
         self.assertEqual(r.status_code, 400)
 
-    def test_validate_and_demo_endpoints(self):
+    def test_validate_and_removed_demo_endpoint(self):
         r = self.client.get("/api/demo")
-        self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["version"], 1)
-        r = self.client.post("/api/validate", json=_demo())
+        self.assertEqual(r.status_code, 404)
+        r = self.client.post("/api/validate", json=_fixture_pack())
         self.assertEqual(r.json(), {"ok": True})
-        bad = _demo()
+        bad = _fixture_pack()
         bad["countries"] = []
         r = self.client.post("/api/validate", json=bad)
         self.assertEqual(r.status_code, 400)
 
     def test_validate_entity_endpoint(self):
-        unit = _demo()["units"][0]
+        unit = _fixture_pack()["units"][0]
         r = self.client.post(
             "/api/validate-entity", json={"version": 1, "kind": "unit", "data": unit}
         )
@@ -316,7 +314,7 @@ class LobbyTests(ServerTestBase):
         g = self.join(s["code"]).json()
         code = s["code"]
         rev = s["view"]["rev"]  # same rev for both (as if both polled together)
-        cid_a, cid_b = _two_cids(_demo())
+        cid_a, cid_b = _two_cids(_fixture_pack())
         r = self.client.post(
             f"/api/rooms/{code}/action",
             json={"rev": rev, "action": {"type": "choose", "cid": cid_a}},
@@ -415,7 +413,7 @@ class StartAndPlayTests(ServerTestBase):
     def test_guest_cannot_start(self):
         s = self.create_room()
         g = self.join(s["code"]).json()
-        cid_a, cid_b = _two_cids(_demo())
+        cid_a, cid_b = _two_cids(_fixture_pack())
         self.client.post(
             f"/api/rooms/{s['code']}/action",
             json={"rev": s["view"]["rev"], "action": {"type": "choose", "cid": cid_a}},
@@ -791,8 +789,55 @@ class RealEngineTests(unittest.TestCase):
         self.client.close()
         self.tmp.cleanup()
 
+    def test_spectator_projection_tracks_room_without_taking_a_seat(self):
+        pack = _fixture_pack()
+        host = self.client.post('/api/rooms', json={'name': '甲', 'pack': pack}).json()
+        path = f"/api/rooms/{host['code']}"
+        watch = f'{path}/watch'
+        self.assertEqual(self.client.get(f'{watch}?fromList=true').status_code, 409)
+        self.assertEqual(self.client.get('/api/rooms?watch=true').json()['rooms'], [])
+        session = self.client.get(watch).json()
+        self.assertEqual(session['token'], '')
+        self.assertTrue(session['view']['spectator'])
+        self.assertEqual(session['view']['rev'], host['view']['rev'])
+        self.assertIsNone(session['view']['players'][1])
+        guest = self.client.post(f'{path}/join', json={'name': '乙'}).json()
+        rev = guest['view']['rev']
+
+        def act(player, kind, **args):
+            nonlocal rev
+            result = self.client.post(f'{path}/action', headers={'Authorization': f"Bearer {player['token']}"},
+                                      json={'rev': rev, 'action': {'type': kind, **args}})
+            self.assertEqual(result.status_code, 200, result.text)
+            rev = result.json()['rev']
+
+        act(host, 'visibility', public=True)
+        for player, cid in zip((host, guest), _two_cids(pack)):
+            act(player, 'choose', cid=cid)
+        act(host, 'start', opener=0)
+        self.assertEqual(self.client.get('/api/rooms').json()['rooms'], [])
+        self.assertEqual(self.client.get('/api/rooms?watch=true').json()['rooms'][0]['code'], host['code'])
+        view = self.client.get(f'{watch}?after=0').json()
+        self.assertEqual(view, self.client.get(f'{watch}?fromList=true').json()['view'])
+        self.assertTrue(view['spectator'])
+        self.assertGreater(view['players'][0]['handCount'], 0)
+        self.assertEqual(view['hand'], [])
+        self.assertEqual(view['legal'], [])
+        self.assertNotIn('prices', view)
+        self.assertNotIn('deck', view)
+        self.assertEqual(view['plays'], [])
+        self.assertFalse(any('zid' in ref for e in view['logMeta'] for ref in e['refs']))
+        self.assertEqual(self.client.post(f'{path}/action', json={'rev': rev, 'action': {'type': 'resign'}}).status_code, 401)
+        act(guest, 'resign')
+        self.assertEqual(self.client.get(f'{watch}?after={rev-1}').json()['winner'], 0)
+        act(host, 'rematch')
+        self.assertEqual(self.client.get(f'{watch}?after={rev-1}').json()['phase'], 'lobby')
+        act(host, 'leave')
+        self.assertEqual(self.client.get(f'{watch}?after={rev-1}').json()['phase'], 'closed')
+        self.assertEqual(self.client.get(watch).status_code, 410)
+
     def test_initiative_and_rematches_preserve_seats_not_game_state(self):
-        pack = _demo()
+        pack = _fixture_pack()
         host = self.client.post("/api/rooms", json={"name": "甲", "pack": pack}).json()
         path = f"/api/rooms/{host['code']}"
         guest = self.client.post(f"{path}/join", json={"name": "乙"}).json()
@@ -853,7 +898,7 @@ class RealEngineTests(unittest.TestCase):
                     self.assertEqual(session["view"]["rev"], rev)
 
     def test_two_seats_start_and_private_hands(self):
-        pack = rules.demo_pack()
+        pack = _fixture_pack()
         s = self.client.post("/api/rooms", json={"name": "甲", "pack": pack}).json()
         g = self.client.post(f"/api/rooms/{s['code']}/join", json={"name": "乙"}).json()
         h = {"Authorization": f"Bearer {s['token']}"}
